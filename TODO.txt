@@ -1,0 +1,12 @@
+- Authentication -lock down to family
+  Only authenticated, allowed users can:
+  - edit recipes
+  - add recipes
+  Users can only delete recipes they've added.
+
+- HEIC file handling: Gemini can't handle these, we need to pre-convert.
+- Support multi-file recipes (x-1, x-2, 1-x, 2-x, xa, xb, etc)
+- Detect multiple recipes in a single page.
+- Add recipe, upload image (server should save as XML).
+- Save rotated images/image editing (p4).
+- Confirmation and save location for website export

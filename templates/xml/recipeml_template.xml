@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<recipeml version="0.5">
+  <recipe>
+    <head>
+      <title>{{ title }}</title>
+      <version>1.0</version>
+      <source>{{ source | default("Family Recipe") }}</source>
+      <date>{{ date }}</date>
+      <description>{{ description | default("") }}</description>
+      <yield>{{ yield | default("") }}</yield>
+      <preptime>{{ preptime | default("") }}</preptime>
+      <cooktime>{{ cooktime | default("") }}</cooktime>
+      {% if categories -%}
+      <categories>
+        {% for category in categories -%}
+        <cat>{{ category }}</cat>
+        {% endfor -%}
+      </categories>
+      {% endif -%}
+    </head>
+
+    <ingredients>
+      {% for ingredient in ingredients -%}
+      <ing>
+        {% if ingredient.amount -%}<amt><qty>{{ ingredient.amount }}</qty>{% if ingredient.unit %} <unit>{{ ingredient.unit }}</unit>{% endif %}</amt>{% endif -%}
+        <item>{{ ingredient.item }}</item>
+        {% if ingredient.prep -%}<prep>{{ ingredient.prep }}</prep>{% endif -%}
+      </ing>
+      {% endfor -%}
+    </ingredients>
+
+    <directions>
+      {% for step in directions -%}
+      <step>{{ step }}</step>
+      {% endfor -%}
+    </directions>
+
+    {% if notes -%}
+    <note>{{ notes }}</note>
+    {% endif -%}
+  </recipe>
+</recipeml>

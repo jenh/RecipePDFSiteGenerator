@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+
+{% block title %}{{ recipe.title }} - Granny's Recipe Collection{% endblock %}
+
+{% block content %}
+<div class="recipe-detail">
+    <div class="recipe-header">
+        <h1>{{ recipe.title or "Untitled Recipe" }}</h1>
+        {% if recipe.yield or recipe.preptime or recipe.cooktime %}
+        <div class="recipe-meta">
+            {% if recipe.yield %}<span>Serves: {{ recipe.yield }}</span>{% endif %}
+            {% if recipe.preptime %}<span>Prep: {{ recipe.preptime }}</span>{% endif %}
+            {% if recipe.cooktime %}<span>Cook: {{ recipe.cooktime }}</span>{% endif %}
+        </div>
+        {% endif %}
+        {% if recipe.description %}
+        <p class="description">{{ recipe.description }}</p>
+        {% endif %}
+    </div>
+
+    <div class="recipe-content">
+        {% if recipe.photo %}
+        <div class="recipe-photo">
+            <img src="{{ recipe.photo }}" alt="{{ recipe.title }}">
+        </div>
+        {% endif %}
+
+        <div class="recipe-details">
+            <div class="ingredients">
+                <h2>Ingredients</h2>
+                <ul>
+                {% for ingredient in recipe.ingredients %}
+                    <li>
+                        {% if ingredient.amount %}{{ ingredient.amount }}{% endif %}
+                        {% if ingredient.unit %} {{ ingredient.unit }}{% endif %}
+                        {{ ingredient.item }}
+                        {% if ingredient.prep %} ({{ ingredient.prep }}){% endif %}
+                    </li>
+                {% endfor %}
+                </ul>
+            </div>
+
+            <div class="directions">
+                <h2>Instructions</h2>
+                <ol>
+                {% for step in recipe.directions %}
+                    <li>{{ step }}</li>
+                {% endfor %}
+                </ol>
+            </div>
+        </div>
+    </div>
+
+    {% if recipe.notes %}
+    <div class="recipe-notes">
+        <h2>Notes</h2>
+        <p>{{ recipe.notes }}</p>
+    </div>
+    {% endif %}
+
+    <div class="recipe-source">
+        <p><strong>Source:</strong> {{ recipe.source or "Family Recipe" }}</p>
+        {% if recipe.date %}<p><strong>Date:</strong> {{ recipe.date }}</p>{% endif %}
+    </div>
+
+    <div class="navigation">
+        <a href="index.html" class="btn">← Back to All Recipes</a>
+    </div>
+</div>
+{% endblock %}
