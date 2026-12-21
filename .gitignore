@@ -1,3 +1,8 @@
+# =============================================================================
+# Framework-only repository: keep code, templates, and docs in git.
+# Exclude all private family recipes, photos, generated outputs, and secrets.
+# =============================================================================
+
 # Python
 __pycache__/
 *.py[cod]
@@ -22,94 +27,59 @@ share/python-wheels/
 *.egg
 MANIFEST
 
-# Virtual Environment
+# Virtual environments
 venv/
 env/
 ENV/
 .venv/
 .env/
 
-# Environment Variables
+# Environment variables & secrets (keep .env.example!)
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-
-# API Keys and Secrets
+.env.*
+!.env.example
 config.py
 secrets.json
 .secrets/
 
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
+# Private family source photos & intake folders
+photos/*
+!photos/.gitkeep
+non-recipe-photos/
+To_DO/
+tmp/
+tmp-small/
+backup/
+backups/
+*.backup
 
-# macOS
-.DS_Store
-.AppleDouble
-.LSOverride
-Icon
-._*
-.DocumentRevisions-V100
-.fseventsd
-.Spotlight-V100
-.TemporaryItems
-.Trashes
-.VolumeIcon.icns
-.com.apple.timemachine.donotpresent
-.AppleDB
-.AppleDesktop
-Network Trash Folder
-Temporary Items
-.apdisk
+# Generated pipeline data (keep directory structure via .gitkeep)
+data/originals/*
+!data/originals/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/ocr_output/*
+!data/ocr_output/.gitkeep
+data/xml/*
+!data/xml/.gitkeep
 
-# Windows
-Thumbs.db
-Thumbs.db:encryptable
-ehthumbs.db
-ehthumbs_vista.db
-*.tmp
-*.temp
-Desktop.ini
-$RECYCLE.BIN/
-*.cab
-*.msi
-*.msix
-*.msm
-*.msp
-*.lnk
+# Generated frontend & website templates (contain collection metadata from .env)
+web/frontend/index.html
+templates/website/*
+!templates/website/.gitkeep
 
-# Linux
-*~
-.fuse_hidden*
-.directory
-.Trash-*
-.nfs*
+# Generated exports (website & PDF cookbook)
+exports/website/*
+!exports/website/.gitkeep
+exports/book/*
+!exports/book/.gitkeep
+!exports/book/COMPILE_INSTRUCTIONS.md
 
-# Logs
-*.log
-logs/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
+# Large raw image files anywhere in repo
+*.heic
+*.HEIC
 
-# Runtime data
-pids
-*.pid
-*.seed
-*.pid.lock
-
-# Temporary files
-*.tmp
-*.temp
-.tmp/
-.temp/
-
-# LaTeX generated files
+# LaTeX build artifacts
 *.aux
 *.bbl
 *.bcf
@@ -127,65 +97,69 @@ pids
 *.dvi
 *.ps
 
-# Keep LaTeX source and PDF in exports
-!exports/book/*.tex
-!exports/book/*.pdf
+# Local assistant / scratch files
+.aider*
+autogen-*.md
+TODO.txt
+*.processing
+*.lock
 
-# OCR and processing outputs (these can be regenerated)
-data/processed/*
-data/ocr_output/*
-data/xml/*
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
 
-# But keep directory structure and any example files
-!data/processed/.gitkeep
-!data/ocr_output/.gitkeep
-!data/xml/.gitkeep
+# OS files
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+$RECYCLE.BIN/
+*.tmp
+*.temp
+.tmp/
+.temp/
 
-# Export outputs (these can be regenerated)
-exports/website/*
-exports/book/*
-
-# But keep directory structure and documentation
-!exports/website/.gitkeep
-!exports/book/.gitkeep
-!exports/book/COMPILE_INSTRUCTIONS.md
-
-# Original photos - INCLUDE THESE in git
-# (Family recipe photos are the source material)
-# photos/
-
-# Backup directories
-backup/
-backups/
-*.backup
-
-# Flask session data
+# Logs & runtime data
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pids
+*.pid
+*.seed
+*.pid.lock
 flask_session/
 
-# Test files
+# Testing & coverage
 test_*.py
 *_test.py
 tests/
-
-# Coverage reports
 htmlcov/
 .coverage
 .coverage.*
 coverage.xml
 *.cover
 *.py,cover
-
-# Jupyter Notebook checkpoints
 .ipynb_checkpoints
-
-# Large files that shouldn't be in git
-*.heic
-*.HEIC
-# Uncomment the next line if recipe photos are very large
-# *.jpg
-# *.jpeg
-# *.png
-
-# Temporary processing files
-*.processing
-*.lock

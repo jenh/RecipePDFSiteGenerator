@@ -10,6 +10,24 @@
       <yield>{{ yield | default("") }}</yield>
       <preptime>{{ preptime | default("") }}</preptime>
       <cooktime>{{ cooktime | default("") }}</cooktime>
+      {% if photo_file -%}
+      <photo>{{ photo_file }}</photo>
+      {% endif -%}
+      {% if needs_review -%}
+      <needs_review>true</needs_review>
+      {% endif -%}
+      {% if review_reason -%}
+      <review_reason>{{ review_reason }}</review_reason>
+      {% endif -%}
+      {% if is_fragment -%}
+      <is_fragment>true</is_fragment>
+      {% endif -%}
+      {% if inferred_ingredients -%}
+      <inferred_ingredients>true</inferred_ingredients>
+      {% endif -%}
+      {% if continuation_of -%}
+      <continuation_of>{{ continuation_of }}</continuation_of>
+      {% endif -%}
       {% if categories -%}
       <categories>
         {% for category in categories -%}

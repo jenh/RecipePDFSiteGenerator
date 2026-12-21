@@ -1,86 +1,66 @@
 #!/usr/bin/env python3
 """
-Website Export Generator for Granny's Recipes
+Website Export Generator for Recipe Collections
 Creates a static website from RecipeML files
 """
 
 import os
 import json
 import shutil
+import sys
 from pathlib import Path
 from datetime import datetime
 from jinja2 import Environment, FileSystemLoader
-import xml.etree.ElementTree as ET
+from dotenv import load_dotenv
 
-def parse_recipeml(xml_path):
-    """Parse RecipeML XML file to JSON"""
-    try:
-        tree = ET.parse(xml_path)
-        root = tree.getroot()
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-        recipe = {}
+from pipeline.recipe_utils import find_imagemagick_binary, find_photo_filename, parse_recipeml
 
-        # Head section
-        head = root.find('.//head')
-        if head is not None:
-            recipe['title'] = head.findtext('title', '')
-            recipe['source'] = head.findtext('source', '')
-            recipe['date'] = head.findtext('date', '')
-            recipe['description'] = head.findtext('description', '')
-            recipe['yield'] = head.findtext('yield', '')
-            recipe['preptime'] = head.findtext('preptime', '')
-            recipe['cooktime'] = head.findtext('cooktime', '')
+# Load environment variables
+load_dotenv()
 
-            # Categories
-            categories = head.find('categories')
-            recipe['categories'] = []
-            if categories is not None:
-                recipe['categories'] = [cat.text for cat in categories.findall('cat')]
+def get_config():
+    """Get configuration from environment variables with defaults"""
+    return {
+        'collection_title': os.getenv('COLLECTION_TITLE', 'Recipe Collection'),
+        'collection_subtitle': os.getenv('COLLECTION_SUBTITLE', 'A digital archive of cherished recipes'),
+        'author_name': os.getenv('AUTHOR_NAME', 'Family Collection'),
+        'copyright_holder': os.getenv('COPYRIGHT_HOLDER', 'Family Recipe Collection'),
+        'website_title': os.getenv('WEBSITE_TITLE', 'Recipes'),
+        'website_header': os.getenv('WEBSITE_HEADER', 'Recipe Collection'),
+        'photos_dir': os.getenv('PHOTOS_DIR', 'photos'),
+        'data_dir': os.getenv('DATA_DIR', 'data'),
+        'output_dir': os.getenv('OUTPUT_DIR', 'output')
+    }
 
-        # Ingredients
-        ingredients_elem = root.find('.//ingredients')
-        recipe['ingredients'] = []
-        if ingredients_elem is not None:
-            for ing in ingredients_elem.findall('ing'):
-                ingredient = {'item': '', 'amount': '', 'unit': '', 'prep': ''}
+def load_all_recipes():
+    """Load all recipes from XML files"""
+    xml_dir = Path('data/xml')
+    recipes = []
 
-                # Amount and unit
-                amt = ing.find('amt')
-                if amt is not None:
-                    qty = amt.find('qty')
-                    unit = amt.find('unit')
-                    if qty is not None:
-                        ingredient['amount'] = qty.text or ''
-                    if unit is not None:
-                        ingredient['unit'] = unit.text or ''
+    if not xml_dir.exists():
+        print("No XML directory found. Run the OCR and AI processing first.")
+        return recipes
 
-                # Item and prep
-                item = ing.find('item')
-                if item is not None:
-                    ingredient['item'] = item.text or ''
+    for xml_file in sorted(xml_dir.glob('*.xml')):
+        recipe = parse_recipeml(xml_file)
+        if recipe:
+            recipe['id'] = xml_file.stem
+            recipe['slug'] = generate_recipe_slug(recipe.get('title', xml_file.stem))
 
-                prep = ing.find('prep')
-                if prep is not None:
-                    ingredient['prep'] = prep.text or ''
+            photo_name = find_photo_filename(xml_file.stem, recipe=recipe)
+            if photo_name:
+                if photo_name.lower().endswith('.heic'):
+                    recipe['photo'] = f"photos/{Path(photo_name).stem}.jpg"
+                else:
+                    recipe['photo'] = f"photos/{photo_name}"
 
-                recipe['ingredients'].append(ingredient)
+            recipes.append(recipe)
 
-        # Directions
-        directions_elem = root.find('.//directions')
-        recipe['directions'] = []
-        if directions_elem is not None:
-            recipe['directions'] = [step.text for step in directions_elem.findall('step') if step.text]
-
-        # Notes
-        note_elem = root.find('.//note')
-        recipe['notes'] = note_elem.text if note_elem is not None and note_elem.text else ''
-
-        return recipe
-
-    except Exception as e:
-        print(f"Error parsing XML {xml_path}: {e}")
-        return None
-
+    return recipes
 def generate_recipe_slug(title):
     """Generate URL-friendly slug from recipe title"""
     import re
@@ -93,18 +73,23 @@ def copy_static_assets(output_dir):
     static_dir = output_dir / 'static'
     static_dir.mkdir(exist_ok=True)
 
-    # Copy photos
+    # Copy photos (always refresh)
     photos_dir = output_dir / 'photos'
     photos_dir.mkdir(exist_ok=True)
 
-    # Copy from processed photos
+    # Clear existing photos to ensure fresh copies
+    for existing_photo in photos_dir.glob('*'):
+        existing_photo.unlink()
+
+    # Copy from processed photos first (these are the converted/processed versions)
     processed_dir = Path('data/processed')
     if processed_dir.exists():
         for photo in processed_dir.glob('*'):
             if photo.suffix.lower() in ['.jpg', '.jpeg', '.png']:
                 shutil.copy2(photo, photos_dir)
+                print(f"Copied processed photo: {photo.name}")
 
-    # Copy from original photos
+    # Copy from original photos (if not already copied from processed)
     originals_dir = Path('photos')
     if originals_dir.exists():
         for photo in originals_dir.glob('*'):
@@ -113,81 +98,53 @@ def copy_static_assets(output_dir):
                 if photo.suffix.lower() == '.heic':
                     jpg_name = photo.stem + '.jpg'
                     jpg_path = photos_dir / jpg_name
-                    if not jpg_path.exists():
-                        # Use ImageMagick to convert if available
+                    if not jpg_path.exists():  # Only convert if not already copied from processed
+                        # Use ImageMagick (magick/convert) to convert if available
                         import subprocess
-                        try:
-                            subprocess.run(['convert', str(photo), str(jpg_path)], check=True)
-                        except (subprocess.CalledProcessError, FileNotFoundError):
-                            print(f"Warning: Could not convert {photo} to JPG")
+                        im_bin = find_imagemagick_binary()
+                        if im_bin:
+                            try:
+                                subprocess.run([im_bin, str(photo), str(jpg_path)], check=True)
+                                print(f"Converted HEIC to JPG: {jpg_name}")
+                            except (subprocess.CalledProcessError, FileNotFoundError):
+                                print(f"Warning: Could not convert {photo} to JPG")
+                        else:
+                            print(f"Warning: ImageMagick not found; could not convert {photo}")
                 else:
-                    if not (photos_dir / photo.name).exists():
+                    if not (photos_dir / photo.name).exists():  # Only copy if not already copied from processed
                         shutil.copy2(photo, photos_dir)
+                        print(f"Copied original photo: {photo.name}")
 
-def load_all_recipes():
-    """Load all recipes from XML files"""
-    xml_dir = Path('data/xml')
-    recipes = []
-
-    if not xml_dir.exists():
-        print("No XML directory found. Run the OCR and AI processing first.")
-        return recipes
-
-    for xml_file in xml_dir.glob('*.xml'):
-        if xml_file.name.endswith('_summary.json'):
-            continue
-
-        recipe = parse_recipeml(xml_file)
-        if recipe:
-            recipe['id'] = xml_file.stem
-            recipe['slug'] = generate_recipe_slug(recipe.get('title', xml_file.stem))
-
-            # Check for photo
-            photo_extensions = ['.jpg', '.jpeg', '.png']
-            for ext in photo_extensions:
-                photo_name = f"{xml_file.stem}{ext}"
-                if (Path('data/processed') / photo_name).exists() or (Path('photos') / photo_name).exists():
-                    recipe['photo'] = f"photos/{photo_name}"
-                    break
-                # Also check for HEIC converted to JPG
-                if (Path('photos') / f"{xml_file.stem}.HEIC").exists():
-                    recipe['photo'] = f"photos/{xml_file.stem}.jpg"
-                    break
-
-            recipes.append(recipe)
-
-    return recipes
-
-def create_templates():
+def create_templates(config):
     """Create Jinja2 templates for the website"""
     templates_dir = Path('templates/website')
     templates_dir.mkdir(parents=True, exist_ok=True)
 
     # Base template
-    base_template = """<!DOCTYPE html>
+    base_template = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}Granny's Recipe Collection{% endblock %}</title>
+    <title>{{% block title %}}{config['collection_title']}{{% endblock %}}</title>
     <link rel="stylesheet" href="static/styles.css">
 </head>
 <body>
     <header>
         <div class="container">
-            <h1><a href="index.html">Granny's Recipe Collection</a></h1>
-            <p>A digital archive of cherished family recipes</p>
+            <h1><a href="index.html">{config['website_header']}</a></h1>
+            <p>{config['collection_subtitle']}</p>
         </div>
     </header>
 
     <main class="container">
-        {% block content %}{% endblock %}
+        {{% block content %}}{{% endblock %}}
     </main>
 
     <footer>
         <div class="container">
-            <p>&copy; {{ current_year }} Family Recipe Collection</p>
-            <p>Generated on {{ generation_date }}</p>
+            <p>&copy; {{{{ current_year }}}} {config['copyright_holder']}</p>
+            <p>Generated on {{{{ generation_date }}}}</p>
         </div>
     </footer>
 </body>
@@ -577,19 +534,77 @@ footer p {
     }
 }
 
-/* Print Styles */
+/* Print Styles (compact single-page recipe card) */
 @media print {
-    header, footer, .navigation {
-        display: none;
+    @page {
+        size: letter;
+        margin: 0.45in;
+    }
+
+    body {
+        background: white;
+        font-size: 9.5pt;
+        line-height: 1.35;
+    }
+
+    header, footer, .navigation, .back-link, .print-btn {
+        display: none !important;
+    }
+
+    .container {
+        max-width: none;
+        padding: 0;
+        margin: 0;
     }
 
     .recipe-detail {
         box-shadow: none;
-        padding: 0;
+        border: 1px solid #d2b99b;
+        border-radius: 6px;
+        padding: 0.75rem 1rem;
+        break-inside: avoid;
+        page-break-inside: avoid;
+    }
+
+    .recipe-header {
+        margin-bottom: 0.6rem;
+        padding-bottom: 0.4rem;
+        border-bottom: 1.5px solid #8b4513;
+    }
+
+    .recipe-header h1 {
+        font-size: 16pt;
+        margin-bottom: 0.2rem;
+    }
+
+    .recipe-photo {
+        float: right;
+        margin: 0 0 0.5rem 0.75rem;
     }
 
     .recipe-photo img {
-        max-height: 300px;
+        max-width: 170px;
+        max-height: 140px;
+        box-shadow: none;
+        border: 1px solid #d2b99b;
+    }
+
+    .recipe-details {
+        display: grid;
+        grid-template-columns: 38% 1fr;
+        gap: 0.75rem;
+        clear: both;
+    }
+
+    .ingredients, .directions {
+        padding: 0.5rem 0.65rem;
+        background: #faf7f2 !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    .ingredients li, .directions li {
+        margin-bottom: 0.2rem;
     }
 }
 """
@@ -609,9 +624,12 @@ def generate_website(output_dir):
 
     print(f"Found {len(recipes)} recipes")
 
+    # Get configuration
+    config = get_config()
+
     # Create templates
     print("Creating templates...")
-    create_templates()
+    create_templates(config)
 
     # Set up Jinja2 environment
     env = Environment(loader=FileSystemLoader('templates/website'))

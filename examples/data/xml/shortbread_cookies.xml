@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<recipeml version="0.5">
+  <recipe>
+    <head>
+      <title>Brown Butter Shortbread Cookies</title>
+      <version>1.0</version>
+      <source>Sample Recipe Card (Synthetic Demo)</source>
+      <date>2026-12-21</date>
+      <description>Tender, buttery shortbread bars baked until lightly golden at the edges—a copyright-free demo recipe for trying out the pipeline.</description>
+      <yield>about 24 cookies</yield>
+      <preptime>10 minutes</preptime>
+      <cooktime>25-30 minutes</cooktime>
+      <photo>shortbread_cookies.jpg</photo>
+      <categories>
+        <cat>Dessert</cat>
+        <cat>Cookies</cat>
+        <cat>Baking</cat>
+      </categories>
+    </head>
+
+    <ingredients>
+      <ing>
+        <amt><qty>1</qty> <unit>cup</unit></amt>
+        <item>unsalted butter</item>
+        <prep>softened</prep>
+      </ing>
+      <ing>
+        <amt><qty>1/2</qty> <unit>cup</unit></amt>
+        <item>powdered sugar</item>
+      </ing>
+      <ing>
+        <amt><qty>2</qty> <unit>cups</unit></amt>
+        <item>all-purpose flour</item>
+      </ing>
+      <ing>
+        <amt><qty>1/2</qty> <unit>tsp</unit></amt>
+        <item>vanilla extract</item>
+      </ing>
+      <ing>
+        <amt><qty>1/4</qty> <unit>tsp</unit></amt>
+        <item>salt</item>
+      </ing>
+    </ingredients>
+
+    <directions>
+      <step>Preheat oven to 325°F.</step>
+      <step>Cream butter and powdered sugar until light.</step>
+      <step>Stir in vanilla, flour, and salt until combined.</step>
+      <step>Press into an 8-inch square pan and score into bars.</step>
+      <step>Bake 25–30 minutes until edges are lightly golden.</step>
+      <step>Cool before slicing.</step>
+    </directions>
+
+    <note>This is a synthetic demo recipe included so anyone cloning the repository can test the web UI, static site export, and PDF cookbook generator without using private family photos.</note>
+  </recipe>
+</recipeml>

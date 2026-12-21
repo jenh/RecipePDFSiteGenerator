@@ -1,0 +1,21 @@
+# OCR Output for: shortbread_cookies.jpg
+# Original file: examples/photos/shortbread_cookies.jpg
+# Extracted using: synthetic example transcript (matches the demo card image)
+
+Brown Butter Shortbread Cookies
+Yield: about 24 cookies
+
+Ingredients:
+- 1 cup unsalted butter, softened
+- 1/2 cup powdered sugar
+- 2 cups all-purpose flour
+- 1/2 tsp vanilla extract
+- 1/4 tsp salt
+
+Directions:
+1. Preheat oven to 325 F.
+2. Cream butter and powdered sugar until light.
+3. Stir in vanilla, flour, and salt until combined.
+4. Press into an 8-inch square pan and score into bars.
+5. Bake 25-30 min until edges are lightly golden.
+6. Cool before slicing.

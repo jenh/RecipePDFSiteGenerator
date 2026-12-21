@@ -1,93 +1,68 @@
 #!/usr/bin/env python3
 """
-Book Export Generator for Granny's Recipes
+Book Export Generator for Recipe Collections
 Creates a PDF book from RecipeML files using LaTeX
 """
 
 import os
 import json
+import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from datetime import datetime
-import xml.etree.ElementTree as ET
+from PIL import Image
+from dotenv import load_dotenv
 
-def parse_recipeml(xml_path):
-    """Parse RecipeML XML file to JSON (same as website export)"""
-    try:
-        tree = ET.parse(xml_path)
-        root = tree.getroot()
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-        recipe = {}
+from pipeline.recipe_utils import (
+    BOOK_CHAPTERS,
+    assign_recipe_chapter,
+    chapter_sort_index,
+    find_imagemagick_binary,
+    parse_recipeml,
+)
 
-        # Head section
-        head = root.find('.//head')
-        if head is not None:
-            recipe['title'] = head.findtext('title', '')
-            recipe['source'] = head.findtext('source', '')
-            recipe['date'] = head.findtext('date', '')
-            recipe['description'] = head.findtext('description', '')
-            recipe['yield'] = head.findtext('yield', '')
-            recipe['preptime'] = head.findtext('preptime', '')
-            recipe['cooktime'] = head.findtext('cooktime', '')
+# Load environment variables
+load_dotenv()
 
-            # Categories
-            categories = head.find('categories')
-            recipe['categories'] = []
-            if categories is not None:
-                recipe['categories'] = [cat.text for cat in categories.findall('cat')]
-
-        # Ingredients
-        ingredients_elem = root.find('.//ingredients')
-        recipe['ingredients'] = []
-        if ingredients_elem is not None:
-            for ing in ingredients_elem.findall('ing'):
-                ingredient = {'item': '', 'amount': '', 'unit': '', 'prep': ''}
-
-                # Amount and unit
-                amt = ing.find('amt')
-                if amt is not None:
-                    qty = amt.find('qty')
-                    unit = amt.find('unit')
-                    if qty is not None:
-                        ingredient['amount'] = qty.text or ''
-                    if unit is not None:
-                        ingredient['unit'] = unit.text or ''
-
-                # Item and prep
-                item = ing.find('item')
-                if item is not None:
-                    ingredient['item'] = item.text or ''
-
-                prep = ing.find('prep')
-                if prep is not None:
-                    ingredient['prep'] = prep.text or ''
-
-                recipe['ingredients'].append(ingredient)
-
-        # Directions
-        directions_elem = root.find('.//directions')
-        recipe['directions'] = []
-        if directions_elem is not None:
-            recipe['directions'] = [step.text for step in directions_elem.findall('step') if step.text]
-
-        # Notes
-        note_elem = root.find('.//note')
-        recipe['notes'] = note_elem.text if note_elem is not None and note_elem.text else ''
-
-        return recipe
-
-    except Exception as e:
-        print(f"Error parsing XML {xml_path}: {e}")
-        return None
+def get_config():
+    """Get configuration from environment variables with defaults"""
+    return {
+        'collection_title': os.getenv('COLLECTION_TITLE', 'Recipe Collection'),
+        'collection_subtitle': os.getenv('COLLECTION_SUBTITLE', 'A digital archive of cherished recipes'),
+        'author_name': os.getenv('AUTHOR_NAME', 'Family Collection'),
+        'copyright_holder': os.getenv('COPYRIGHT_HOLDER', 'Family Recipe Collection'),
+        'pdf_title': os.getenv('PDF_TITLE', 'Recipe Collection'),
+        'pdf_author': os.getenv('PDF_AUTHOR', 'Family Collection'),
+        'photos_dir': os.getenv('PHOTOS_DIR', 'photos'),
+        'data_dir': os.getenv('DATA_DIR', 'data'),
+        'output_dir': os.getenv('OUTPUT_DIR', 'output')
+    }
 
 def escape_latex(text):
-    """Escape special LaTeX characters"""
+    """Escape special LaTeX characters and normalize OCR glyphs in a single pass."""
     if not text:
         return ""
 
-    # Dictionary of characters to escape
+    # Normalize common OCR Cyrillic homoglyphs & collapse excessive blank lines
+    cleaned = str(text).translate(str.maketrans({
+        '\u0430': 'a',  # Cyrillic a
+        '\u0435': 'e',  # Cyrillic e
+        '\u043e': 'o',  # Cyrillic o
+        '\u0440': 'p',  # Cyrillic r (looks like p)
+        '\u0441': 'c',  # Cyrillic c
+        '\u0445': 'x',  # Cyrillic x
+        '\u0420': 'P',  # Cyrillic R
+        '\u0410': 'A',  # Cyrillic A
+    }))
+
     latex_chars = {
+        '\\': r'\textbackslash{}',
         '&': r'\&',
         '%': r'\%',
         '$': r'\$',
@@ -97,19 +72,65 @@ def escape_latex(text):
         '{': r'\{',
         '}': r'\}',
         '~': r'\textasciitilde{}',
-        '\\': r'\textbackslash{}',
+        # Unicode fractions
+        '⅓': r'1/3',
+        '⅔': r'2/3',
+        '¼': r'1/4',
+        '¾': r'3/4',
+        '½': r'1/2',
+        '⅛': r'1/8',
+        '⅜': r'3/8',
+        '⅝': r'5/8',
+        '⅞': r'7/8',
+        # Other common Unicode characters
+        '°': r'$^\circ$',
+        '–': r'--',
+        '—': r'---',
+        '\u2018': r"'",
+        '\u2019': r"'",
+        '\u201c': r'``',
+        '\u201d': r"''",
+        '\u2026': r'...',
     }
 
-    escaped = str(text)
-    for char, escape in latex_chars.items():
-        escaped = escaped.replace(char, escape)
+    pattern = re.compile('|'.join(re.escape(k) for k in latex_chars))
+    return pattern.sub(lambda m: latex_chars[m.group(0)], cleaned)
 
-    return escaped
+def auto_rotate_image(src_path, dest_path, max_width=1200, quality=78):
+    """Auto-rotate, resize, and optimize image for compact PDF embedding."""
+    try:
+        with Image.open(src_path) as img:
+            if hasattr(img, '_getexif') and img._getexif():
+                exif = img._getexif()
+                orientation = exif.get(274, 1)
+
+                if orientation == 3:
+                    img = img.rotate(180, expand=True)
+                elif orientation == 6:
+                    img = img.rotate(270, expand=True)
+                elif orientation == 8:
+                    img = img.rotate(90, expand=True)
+
+            rgb_img = img.convert('RGB')
+            if rgb_img.width > max_width:
+                new_height = int(rgb_img.height * (max_width / rgb_img.width))
+                rgb_img = rgb_img.resize((max_width, new_height), Image.Resampling.LANCZOS)
+
+            rgb_img.save(dest_path, 'JPEG', quality=quality, optimize=True)
+            return True
+    except Exception as e:
+        print(f"Warning: Could not auto-rotate {src_path}: {e}")
+        shutil.copy2(src_path, dest_path)
+        return False
 
 def copy_recipe_photos(recipes, output_dir):
     """Copy and process recipe photos for LaTeX"""
     photos_dir = output_dir / 'photos'
-    photos_dir.mkdir(exist_ok=True)
+
+    # Clear existing photos and recreate directory to ensure fresh copies
+    if photos_dir.exists():
+        shutil.rmtree(photos_dir)
+    photos_dir.mkdir(parents=True, exist_ok=True)
 
     for recipe in recipes:
         recipe_id = recipe['id']
@@ -118,17 +139,31 @@ def copy_recipe_photos(recipes, output_dir):
         photo_extensions = ['.jpg', '.jpeg', '.png']
         photo_found = False
 
-        # Try processed photos first
-        processed_dir = Path('data/processed')
-        if processed_dir.exists():
-            for ext in photo_extensions:
-                photo_path = processed_dir / f"{recipe_id}{ext}"
-                if photo_path.exists():
-                    dest_path = photos_dir / f"{recipe_id}{ext}"
-                    shutil.copy2(photo_path, dest_path)
-                    recipe['photo_path'] = f"photos/{recipe_id}{ext}"
+        # Try explicit <photo> reference first
+        photo_file = recipe.get('photo_file')
+        if photo_file:
+            safe_name = Path(photo_file).name
+            for candidate_dir in (Path('data/processed'), Path('photos')):
+                candidate = candidate_dir / safe_name
+                if candidate.exists():
+                    dest_path = photos_dir / f"{recipe_id}.jpg"
+                    auto_rotate_image(candidate, dest_path)
+                    recipe['photo_path'] = f"photos/{recipe_id}.jpg"
                     photo_found = True
                     break
+
+        # Try processed photos first
+        if not photo_found:
+            processed_dir = Path('data/processed')
+            if processed_dir.exists():
+                for ext in photo_extensions:
+                    photo_path = processed_dir / f"{recipe_id}{ext}"
+                    if photo_path.exists():
+                        dest_path = photos_dir / f"{recipe_id}.jpg"  # Always save as JPG
+                        auto_rotate_image(photo_path, dest_path)
+                        recipe['photo_path'] = f"photos/{recipe_id}.jpg"
+                        photo_found = True
+                        break
 
         # Try original photos
         if not photo_found:
@@ -137,19 +172,25 @@ def copy_recipe_photos(recipes, output_dir):
                 for ext in photo_extensions + ['.HEIC']:
                     photo_path = originals_dir / f"{recipe_id}{ext}"
                     if photo_path.exists():
+                        dest_path = photos_dir / f"{recipe_id}.jpg"  # Always save as JPG
                         if ext.lower() == '.heic':
-                            # Convert HEIC to JPG for LaTeX
-                            dest_path = photos_dir / f"{recipe_id}.jpg"
-                            try:
-                                subprocess.run(['convert', str(photo_path), str(dest_path)], check=True)
-                                recipe['photo_path'] = f"photos/{recipe_id}.jpg"
-                                photo_found = True
-                            except (subprocess.CalledProcessError, FileNotFoundError):
-                                print(f"Warning: Could not convert {photo_path} to JPG")
+                            # Convert HEIC to JPG first, then auto-rotate
+                            temp_jpg = photos_dir / f"{recipe_id}_temp.jpg"
+                            im_bin = find_imagemagick_binary()
+                            if im_bin:
+                                try:
+                                    subprocess.run([im_bin, str(photo_path), str(temp_jpg)], check=True)
+                                    auto_rotate_image(temp_jpg, dest_path)
+                                    temp_jpg.unlink()  # Remove temp file
+                                    recipe['photo_path'] = f"photos/{recipe_id}.jpg"
+                                    photo_found = True
+                                except (subprocess.CalledProcessError, FileNotFoundError):
+                                    print(f"Warning: Could not convert {photo_path} to JPG")
+                            else:
+                                print(f"Warning: ImageMagick not found; could not convert {photo_path}")
                         else:
-                            dest_path = photos_dir / f"{recipe_id}{ext}"
-                            shutil.copy2(photo_path, dest_path)
-                            recipe['photo_path'] = f"photos/{recipe_id}{ext}"
+                            auto_rotate_image(photo_path, dest_path)
+                            recipe['photo_path'] = f"photos/{recipe_id}.jpg"
                             photo_found = True
                         break
 
@@ -175,10 +216,10 @@ def load_all_recipes():
     recipes.sort(key=lambda r: r.get('title', '').lower())
     return recipes
 
-def create_latex_template():
-    """Create LaTeX template for the cookbook"""
-    return r"""
-\documentclass[11pt,letterpaper]{book}
+def create_latex_template(config):
+    """Create compact one-recipe-per-page LaTeX template for the cookbook"""
+    template = r"""
+\documentclass[10pt,letterpaper,oneside]{article}
 
 % Packages
 \usepackage[utf8]{inputenc}
@@ -189,86 +230,156 @@ def create_latex_template():
 \usepackage{titlesec}
 \usepackage{enumitem}
 \usepackage{multicol}
-\usepackage{wrapfig}
-\usepackage{booktabs}
 \usepackage{xcolor}
 \usepackage{tcolorbox}
-\usepackage{etoolbox}
+\usepackage{tocloft}
 
-% Page geometry
+% Compact printable margins
 \geometry{
     letterpaper,
-    left=1in,
-    right=1in,
-    top=1in,
-    bottom=1in,
-    headheight=14pt
+    left=0.6in,
+    right=0.6in,
+    top=0.55in,
+    bottom=0.55in,
+    headheight=20pt,
+    headsep=10pt,
+    footskip=16pt
 }
 
 % Colors
 \definecolor{recipecolor}{RGB}{139,69,19}
-\definecolor{lightbrown}{RGB}{245,240,230}
+\definecolor{lightbrown}{RGB}{248,244,236}
+\definecolor{softborder}{RGB}{210,185,155}
 
-% Headers and footers
+% Hyperref package (must be loaded after color definitions)
+\usepackage[
+    colorlinks=true,
+    linkcolor=recipecolor,
+    urlcolor=recipecolor,
+    citecolor=recipecolor,
+    bookmarks=true,
+    bookmarksnumbered=true,
+    pdfpagemode=UseOutlines,
+    pdftitle={PDF_TITLE_PLACEHOLDER},
+    pdfauthor={PDF_AUTHOR_PLACEHOLDER}
+]{hyperref}
+
+% Compact headers and footers
 \pagestyle{fancy}
 \fancyhf{}
-\fancyhead[LE,RO]{\thepage}
-\fancyhead[LO]{\rightmark}
-\fancyhead[RE]{\leftmark}
+\fancyhead[L]{\small\color{recipecolor}\rightmark}
+\fancyhead[R]{\small\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{softborder}\leaders\hrule height \headrulewidth\hfill}}
 
-% Chapter and section formatting
-\titleformat{\chapter}[display]
-  {\normalfont\huge\bfseries\color{recipecolor}}
-  {\chaptertitlename\ \thechapter}{20pt}{\Huge}
+% Clean single-column TOC spacing (no section numbers, bold brown chapters with page numbers)
+\setcounter{secnumdepth}{0}
+\setlength{\cftbeforesecskip}{1.8pt}
+\setlength{\cftsecindent}{1.2em}
+\renewcommand{\cftsecfont}{\small}
+\renewcommand{\cftsecpagefont}{\small}
+\renewcommand{\cftsecleader}{\cftdotfill{\cftdotsep}}
+\setcounter{tocdepth}{2}
 
+% Chapter heading styling inside the TOC
+\setlength{\cftbeforepartskip}{9pt}
+\renewcommand{\cftpartfont}{\normalsize\bfseries\color{recipecolor}}
+\renewcommand{\cftpartpagefont}{\normalsize\bfseries\color{recipecolor}}
+\renewcommand{\cftpartleader}{\hfill}
+\newcommand{\currentchapter}{}
+\newcommand{\cookchapter}[2]{%
+    \clearpage%
+    \thispagestyle{empty}%
+    \renewcommand{\currentchapter}{#1}%
+    \phantomsection%
+    \addcontentsline{toc}{part}{#1}%
+    \vspace*{\fill}%
+    \begin{center}%
+        {\color{softborder}\rule{0.35\textwidth}{0.8pt}}\par%
+        \vspace{1.2em}%
+        {\Huge\bfseries\color{recipecolor} #1\par}%
+        \vspace{0.8em}%
+        {\large\itshape\color{darkgray} #2\par}%
+        \vspace{1.2em}%
+        {\color{softborder}\rule{0.35\textwidth}{0.8pt}}\par%
+    \end{center}%
+    \vspace*{\fill}%
+    \clearpage%
+}
+
+% Section formatting (recipe header bar)
 \titleformat{\section}
   {\normalfont\Large\bfseries\color{recipecolor}}
-  {}{0pt}{}
+  {}{0pt}{}[{\color{recipecolor}\titlerule[0.8pt]}\vspace{0.25em}]
+\titlespacing*{\section}{0pt}{0pt}{4pt}
 
-% Custom environments
+% Tight list spacing
+\setlist[itemize]{nosep, leftmargin=1.15em, topsep=2pt, itemsep=1.5pt, partopsep=0pt}
+\setlist[enumerate]{nosep, leftmargin=1.5em, topsep=2pt, itemsep=2.5pt, partopsep=0pt}
+
+% Recipe card boxes
 \newtcolorbox{recipebox}{
     colback=lightbrown,
-    colframe=recipecolor,
-    boxrule=1pt,
+    colframe=softborder,
+    boxrule=0.8pt,
     arc=4pt,
-    left=10pt,
-    right=10pt,
-    top=10pt,
-    bottom=10pt
+    left=8pt,
+    right=8pt,
+    top=7pt,
+    bottom=7pt
 }
 
 \newtcolorbox{ingredientbox}{
     colback=white,
-    colframe=recipecolor,
+    colframe=softborder,
     boxrule=0.5pt,
-    arc=2pt,
-    left=8pt,
-    right=8pt,
-    top=8pt,
-    bottom=8pt
+    arc=3pt,
+    left=7pt,
+    right=7pt,
+    top=6pt,
+    bottom=6pt
+}
+
+% Auto-fit safety net: keeps normal recipes at full 10pt size and gently scales
+% down only unusually long recipes so every recipe stays on ONE single page.
+\newsavebox{\recipecontentbox}
+\newlength{\maxrecipeheight}
+\setlength{\maxrecipeheight}{8.5in}
+\newlength{\currentrecipeheight}
+
+\newcommand{\fitrecipebody}[1]{%
+    \begin{lrbox}{\recipecontentbox}%
+        \begin{minipage}[t]{\textwidth}%
+            #1%
+        \end{minipage}%
+    \end{lrbox}%
+    \setlength{\currentrecipeheight}{\dimexpr\ht\recipecontentbox+\dp\recipecontentbox\relax}%
+    \ifdim\currentrecipeheight>\maxrecipeheight%
+        \begin{center}\vspace{-0.4em}%
+        \resizebox*{!}{\maxrecipeheight}{\usebox{\recipecontentbox}}%
+        \end{center}%
+    \else%
+        \noindent\usebox{\recipecontentbox}%
+    \fi%
 }
 
 % Custom commands
-\newcommand{\recipetitle}[1]{
-    \section{#1}
-    \markright{#1}
+\newcommand{\recipetitle}[2]{%
+    \section{#1}\label{recipe:#2}%
+    \if\relax\detokenize\expandafter{\currentchapter}\relax%
+        \markright{#1}%
+    \else%
+        \markright{\currentchapter\enspace\textbar\enspace #1}%
+    \fi%
+    \nopagebreak[4]%
 }
 
-\newcommand{\recipemeta}[3]{
-    \noindent
-    \if\relax\detokenize{#1}\relax\else\textbf{Serves:} #1 \quad \fi
-    \if\relax\detokenize{#2}\relax\else\textbf{Prep:} #2 \quad \fi
-    \if\relax\detokenize{#3}\relax\else\textbf{Cook:} #3\fi
-    \if\relax\detokenize{#1#2#3}\relax\else\vspace{0.5em}\fi
-}
-
-\newcommand{\recipephoto}[2]{
-    \begin{center}
-        \includegraphics[width=0.7\textwidth,height=0.4\textheight,keepaspectratio]{#1}
-        \par\textit{#2}
-    \end{center}
-    \vspace{1em}
+\newcommand{\recipemeta}[3]{%
+    {\small\color{darkgray}%
+    \if\relax\detokenize{#1}\relax\else\textbf{Serves:} #1 \quad \fi%
+    \if\relax\detokenize{#2}\relax\else\textbf{Prep:} #2 \quad \fi%
+    \if\relax\detokenize{#3}\relax\else\textbf{Cook:} #3\fi%
+    }%
 }
 
 % Document
@@ -277,84 +388,123 @@ def create_latex_template():
 % Title page
 \begin{titlepage}
     \centering
-    \vspace*{2cm}
+    \vspace*{3cm}
 
     {\Huge\bfseries\color{recipecolor} {{ cookbook_title }} \par}
     \vspace{1cm}
-    {\Large {{ cookbook_subtitle }} \par}
+    {\Large\itshape {{ cookbook_subtitle }} \par}
     \vspace{2cm}
+    {\color{recipecolor}\rule{0.45\textwidth}{1pt}\par}
+    \vspace{1cm}
+    {\large {{ recipe_count }} Family Recipes \par}
 
     \vfill
 
     {\large {{ author_name }} \par}
-    \vspace{0.5cm}
+    \vspace{0.4cm}
     {\large {{ generation_date }} \par}
 \end{titlepage}
 
-% Table of contents
-\tableofcontents
-\cleardoublepage
+% Clean single-column Table of Contents with full-width header and rule
+\thispagestyle{plain}
+{\LARGE\bfseries\color{recipecolor}Contents}\par
+\vspace{0.35em}
+{\color{recipecolor}\hrule height 1pt}
+\vspace{0.8em}
+\makeatletter
+\@starttoc{toc}
+\makeatother
+\clearpage
 
 % Introduction
-\chapter*{Introduction}
-\addcontentsline{toc}{chapter}{Introduction}
+\section*{Introduction}
+\addcontentsline{toc}{section}{Introduction}
+\pdfbookmark[1]{Introduction}{introduction}
 
-This collection contains {{ recipe_count }} cherished family recipes, digitally preserved for future generations. Each recipe has been carefully transcribed from handwritten originals using modern technology while maintaining the authentic character and personal touches that make these recipes special.
+This collection contains {{ recipe_count }} cherished family recipes, digitally preserved for future generations. Each recipe has been carefully transcribed from handwritten originals while maintaining the authentic character and personal touches that make these recipes special.
 
-These recipes represent more than just cooking instructions—they are a connection to our family's culinary heritage, passed down through generations and now preserved in this format to continue that tradition.
+Each recipe is formatted to fit neatly on a single page—ready to print, sleeve, or cook from right on the counter.
 
 \vspace{1em}
 \noindent May these recipes bring the same joy, comfort, and delicious memories to your table as they have to ours.
 
-\cleardoublepage
+\clearpage
 
-% Recipes
-\chapter{Recipes}
+% Recipes start here (one recipe per page)
 
 {{ recipe_content }}
-
-% Index (if needed)
-% \printindex
 
 \end{document}
 """
 
+    # Replace config placeholders
+    template = template.replace('{PDF_TITLE_PLACEHOLDER}', config['pdf_title'])
+    template = template.replace('{PDF_AUTHOR_PLACEHOLDER}', config['pdf_author'])
+
+    return template
+
 def generate_recipe_latex(recipe):
-    """Generate LaTeX code for a single recipe"""
+    """Generate compact single-page LaTeX card for one recipe"""
     latex = []
 
-    # Recipe title
     title = escape_latex(recipe.get('title', 'Untitled Recipe'))
-    latex.append(f"\\recipetitle{{{title}}}")
+    recipe_id = recipe.get('id', 'unknown')
+    safe_label = recipe_id.replace(' ', '-').replace("'", "").replace('"', '').replace('&', 'and')
 
-    # Recipe metadata
-    yield_val = escape_latex(recipe.get('yield', ''))
-    prep_time = escape_latex(recipe.get('preptime', ''))
-    cook_time = escape_latex(recipe.get('cooktime', ''))
-    latex.append(f"\\recipemeta{{{yield_val}}}{{{prep_time}}}{{{cook_time}}}")
+    # Keep title/label/markright outside the lrbox so TOC links and headers stay exact
+    latex.append(f"\\recipetitle{{{title}}}{{{safe_label}}}")
 
-    # Description
-    if recipe.get('description'):
-        desc = escape_latex(recipe['description'])
-        latex.append(f"\\noindent\\textit{{{desc}}}\\par")
-        latex.append("\\vspace{0.5em}")
+    body = []
 
-    latex.append("\\begin{recipebox}")
+    # Compact header row: metadata/description/categories on left, framed photo on right
+    # Recipe metadata (guard against runaway LLM strings blowing up pdflatex bufsize)
+    yield_val = escape_latex((recipe.get('yield', '') or '')[:120])
+    prep_time = escape_latex((recipe.get('preptime', '') or '')[:80])
+    cook_time = escape_latex((recipe.get('cooktime', '') or '')[:80])
+    desc_text = escape_latex(re.sub(r'\s+', ' ', recipe.get('description', '')).strip()[:1500])
+    categories = [escape_latex(c) for c in recipe.get('categories', []) if c and str(c).strip()]
+    has_photo = bool(recipe.get('photo_path'))
 
-    # Photo
-    if recipe.get('photo_path'):
-        photo_path = recipe['photo_path']
-        latex.append(f"\\recipephoto{{{photo_path}}}{{{title}}}")
+    header_left = []
+    if yield_val or prep_time or cook_time:
+        header_left.append(f"\\recipemeta{{{yield_val}}}{{{prep_time}}}{{{cook_time}}}\\par\\vspace{{0.3em}}")
+    if desc_text:
+        header_left.append(f"\\noindent\\textit{{{desc_text}}}\\par\\vspace{{0.25em}}")
+    if categories:
+        cat_line = ' \\textbullet\\ '.join(categories[:6])
+        header_left.append(f"\\noindent{{\\footnotesize\\color{{recipecolor}}\\textbf{{Categories:}} {cat_line}}}\\par")
 
-    # Ingredients and directions in two columns
-    latex.append("\\begin{multicols}{2}")
+    if has_photo and header_left:
+        body.append("\\begin{minipage}[t]{0.47\\textwidth}")
+        body.append("\\vspace{0pt}")
+        body.extend(header_left)
+        body.append("\\end{minipage}\\hfill")
+        body.append("\\begin{minipage}[t]{0.50\\textwidth}")
+        body.append("\\vspace{0pt}\\raggedleft")
+        body.append(f"\\fcolorbox{{softborder}}{{white}}{{\\includegraphics[width=0.96\\linewidth,height=3.3in,keepaspectratio]{{{recipe['photo_path']}}}}}")
+        body.append("\\end{minipage}")
+        body.append("\\par\\vspace{0.5em}")
+    elif has_photo:
+        body.append("\\begin{center}")
+        body.append(f"\\fcolorbox{{softborder}}{{white}}{{\\includegraphics[width=0.80\\textwidth,height=3.4in,keepaspectratio]{{{recipe['photo_path']}}}}}")
+        body.append("\\end{center}")
+        body.append("\\vspace{0.3em}")
+    elif header_left:
+        body.extend(header_left)
+        body.append("\\vspace{0.3em}")
 
-    # Ingredients
-    latex.append("\\subsection*{Ingredients}")
-    latex.append("\\begin{ingredientbox}")
-    latex.append("\\begin{itemize}[leftmargin=*]")
+    # Main recipe card box: 38% ingredients | 59% instructions
+    body.append("\\begin{recipebox}")
+    body.append("\\begin{minipage}[t]{0.37\\linewidth}")
+    body.append("\\vspace{0pt}")
+    body.append("{\\normalsize\\bfseries\\color{recipecolor}Ingredients}\\par\\vspace{0.25em}")
+    body.append("\\begin{ingredientbox}")
+    body.append("{\\small")
+    body.append("\\begin{itemize}")
 
-    for ingredient in recipe.get('ingredients', []):
+    ingredients = recipe.get('ingredients', [])
+    valid_ingredients = []
+    for ingredient in ingredients:
         amount = escape_latex(ingredient.get('amount', ''))
         unit = escape_latex(ingredient.get('unit', ''))
         item = escape_latex(ingredient.get('item', ''))
@@ -363,57 +513,90 @@ def generate_recipe_latex(recipe):
         ingredient_text = f"{amount} {unit} {item}".strip()
         if prep:
             ingredient_text += f" ({prep})"
-
         if ingredient_text.strip():
-            latex.append(f"\\item {ingredient_text}")
+            valid_ingredients.append(ingredient_text)
 
-    latex.append("\\end{itemize}")
-    latex.append("\\end{ingredientbox}")
+    if valid_ingredients:
+        for ingredient_text in valid_ingredients:
+            body.append(f"\\item {ingredient_text}")
+    else:
+        body.append("\\item No ingredients listed")
 
-    latex.append("\\columnbreak")
+    body.append("\\end{itemize}")
+    body.append("}")
+    body.append("\\end{ingredientbox}")
+    body.append("\\end{minipage}\\hfill")
 
-    # Directions
-    latex.append("\\subsection*{Instructions}")
-    latex.append("\\begin{enumerate}[leftmargin=*]")
+    body.append("\\begin{minipage}[t]{0.59\\linewidth}")
+    body.append("\\vspace{0pt}")
+    body.append("{\\normalsize\\bfseries\\color{recipecolor}Instructions}\\par\\vspace{0.25em}")
+    body.append("{\\small")
+    body.append("\\begin{enumerate}")
 
-    for i, direction in enumerate(recipe.get('directions', []), 1):
-        if direction.strip():
-            direction_text = escape_latex(direction)
-            latex.append(f"\\item {direction_text}")
+    directions = recipe.get('directions', [])
+    valid_directions = [d for d in directions if d and d.strip()]
+    if valid_directions:
+        for direction in valid_directions:
+            direction_text = escape_latex(direction.strip())
+            if direction_text:
+                body.append(f"\\item {direction_text}")
+    else:
+        body.append("\\item Instructions not available")
 
-    latex.append("\\end{enumerate}")
-    latex.append("\\end{multicols}")
+    body.append("\\end{enumerate}")
+    body.append("}")
+    body.append("\\end{minipage}")
 
-    # Notes
+    # Notes (hard-capped so pdflatex never hits bufsize limits)
     if recipe.get('notes'):
-        notes = escape_latex(recipe['notes'])
-        latex.append("\\vspace{1em}")
-        latex.append("\\subsection*{Notes}")
-        latex.append(f"\\textit{{{notes}}}")
+        notes = escape_latex(re.sub(r'\s+', ' ', recipe['notes']).strip()[:2000])
+        body.append("\\par\\vspace{0.55em}")
+        body.append("{\\color{softborder}\\hrule height 0.5pt}\\vspace{0.35em}")
+        body.append(f"{{\\footnotesize\\textbf{{\\color{{recipecolor}}Notes:}} \\textit{{{notes}}}}}")
 
-    # Source and date
-    latex.append("\\vspace{1em}")
-    latex.append("\\begin{flushright}")
-    latex.append("\\small")
+    # Source and date footer
+    body.append("\\par\\vspace{0.4em}")
+    body.append("\\begin{flushright}")
     source = escape_latex(recipe.get('source', 'Family Recipe'))
-    latex.append(f"\\textit{{Source: {source}}}")
+    meta_tail = f"Source: {source}"
     if recipe.get('date'):
-        date = escape_latex(recipe['date'])
-        latex.append(f" \\\\ \\textit{{Date: {date}}}")
-    latex.append("\\end{flushright}")
+        meta_tail += f" \\quad|\\quad Date: {escape_latex(recipe['date'])}"
+    body.append(f"{{\\footnotesize\\textit{{{meta_tail}}}}}")
+    body.append("\\end{flushright}")
+    body.append("\\end{recipebox}")
 
-    latex.append("\\end{recipebox}")
-    latex.append("\\newpage")
+    latex.append("\\fitrecipebody{%")
+    latex.extend(body)
+    latex.append("}")
+    latex.append("\\clearpage")
 
     return '\n'.join(latex)
 
-def generate_book(output_dir, cookbook_title="Granny's Recipe Collection", author_name="Family Collection"):
+def generate_book(output_dir, skip_review=False, skip_fragments=False, flat=False):
     """Generate the complete cookbook"""
-    output_dir = Path(output_dir)
+    output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print("Loading recipes...")
     recipes = load_all_recipes()
+
+    if skip_review:
+        before = len(recipes)
+        recipes = [r for r in recipes if not r.get('needs_review')]
+        print(f"Skipping {before - len(recipes)} recipe(s) flagged for review (--skip-review)")
+    elif skip_fragments:
+        before = len(recipes)
+        def _is_fragment_or_stub(r):
+            title_l = (r.get('title') or '').strip().lower()
+            return (
+                not title_l
+                or title_l in ('unknown', 'untitled', 'untitled recipe')
+                or r.get('is_fragment')
+                or len(r.get('ingredients') or []) == 0
+                or len(r.get('directions') or []) == 0
+            )
+        recipes = [r for r in recipes if not _is_fragment_or_stub(r)]
+        print(f"Skipping {before - len(recipes)} fragment/unknown/incomplete entry(ies) (--skip-fragments)")
 
     if not recipes:
         print("No recipes found!")
@@ -425,15 +608,36 @@ def generate_book(output_dir, cookbook_title="Granny's Recipe Collection", autho
     print("Processing photos...")
     copy_recipe_photos(recipes, output_dir)
 
-    # Generate LaTeX content
+    # Generate LaTeX content (grouped by course/chapter by default, or flat A-Z with --flat)
     print("Generating LaTeX content...")
-    recipe_content = '\n\n'.join([generate_recipe_latex(recipe) for recipe in recipes])
+    if flat:
+        recipes.sort(key=lambda r: (r.get('title') or '').lower())
+        recipe_content = '\n\n'.join([generate_recipe_latex(recipe) for recipe in recipes])
+    else:
+        for r in recipes:
+            r['chapter'] = r.get('chapter') or assign_recipe_chapter(r)
+        recipes.sort(key=lambda r: (chapter_sort_index(r['chapter']), (r.get('title') or '').lower()))
+        chapter_counts = {}
+        for r in recipes:
+            chapter_counts[r['chapter']] = chapter_counts.get(r['chapter'], 0) + 1
+        blocks = []
+        current_chap = None
+        for recipe in recipes:
+            chap = recipe['chapter']
+            if chap != current_chap:
+                current_chap = chap
+                cnt = chapter_counts[chap]
+                subtitle = f"{cnt} {'recipe' if cnt == 1 else 'recipes'}"
+                blocks.append(f"\\cookchapter{{{escape_latex(chap)}}}{{{subtitle}}}")
+            blocks.append(generate_recipe_latex(recipe))
+        recipe_content = '\n\n'.join(blocks)
 
     # Create main LaTeX document
-    template = create_latex_template()
-    latex_content = template.replace('{{ cookbook_title }}', cookbook_title)
-    latex_content = latex_content.replace('{{ cookbook_subtitle }}', 'A Family Recipe Collection')
-    latex_content = latex_content.replace('{{ author_name }}', author_name)
+    config = get_config()
+    template = create_latex_template(config)
+    latex_content = template.replace('{{ cookbook_title }}', config['collection_title'])
+    latex_content = latex_content.replace('{{ cookbook_subtitle }}', config['collection_subtitle'])
+    latex_content = latex_content.replace('{{ author_name }}', config['author_name'])
     latex_content = latex_content.replace('{{ generation_date }}', datetime.now().strftime('%B %Y'))
     latex_content = latex_content.replace('{{ recipe_count }}', str(len(recipes)))
     latex_content = latex_content.replace('{{ recipe_content }}', recipe_content)
@@ -444,27 +648,28 @@ def generate_book(output_dir, cookbook_title="Granny's Recipe Collection", autho
 
     # Compile PDF
     print("Compiling PDF...")
+    pdflatex_bin = shutil.which('pdflatex')
+    if not pdflatex_bin and Path('/Library/TeX/texbin/pdflatex').exists():
+        pdflatex_bin = '/Library/TeX/texbin/pdflatex'
+    if not pdflatex_bin:
+        pdflatex_bin = 'pdflatex'
+
     try:
         # Run pdflatex twice for proper cross-references
         for run in range(2):
             result = subprocess.run([
-                'pdflatex',
+                pdflatex_bin,
                 '-interaction=nonstopmode',
                 '-output-directory', str(output_dir),
                 str(tex_file)
-            ], capture_output=True, text=True, cwd=output_dir)
+            ], capture_output=True, text=True, errors='replace', cwd=str(output_dir))
 
             if result.returncode != 0:
-                print(f"LaTeX compilation failed (run {run + 1}):")
-                print(result.stdout)
-                print(result.stderr)
+                print(f"LaTeX compilation exited with code {result.returncode} (run {run + 1}):")
+                print(result.stdout[-2000:])
+                print(result.stderr[-1000:])
                 if run == 0:
                     continue  # Try second run anyway
-                else:
-                    print("LaTeX compilation failed, but .tex file has been generated.")
-                    print("You can try compiling manually or install missing LaTeX packages.")
-                    print(f"LaTeX source file: {tex_file}")
-                    return True  # Still success since .tex was generated
 
         pdf_file = output_dir / 'cookbook.pdf'
         if pdf_file.exists():
@@ -494,12 +699,13 @@ def main():
 
     parser = argparse.ArgumentParser(description='Generate PDF cookbook from recipes')
     parser.add_argument('--output', default='exports/book', help='Output directory for book')
-    parser.add_argument('--title', default="Granny's Recipe Collection", help='Cookbook title')
-    parser.add_argument('--author', default="Family Collection", help='Author name')
+    parser.add_argument('--skip-review', action='store_true', help='Exclude all recipes flagged as needs_review')
+    parser.add_argument('--skip-fragments', action='store_true', help='Exclude only Unknown titles, fragments, and recipes missing ingredients or instructions')
+    parser.add_argument('--flat', action='store_true', help='List recipes flat A-Z instead of grouping by course/category')
 
     args = parser.parse_args()
 
-    success = generate_book(args.output, args.title, args.author)
+    success = generate_book(args.output, skip_review=args.skip_review, skip_fragments=args.skip_fragments, flat=args.flat)
     if not success:
         exit(1)
 

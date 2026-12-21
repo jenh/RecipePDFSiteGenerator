@@ -1,16 +1,17 @@
-# OCR Processing Dependencies
+# Image Processing
 Pillow>=10.0.0
-google-generativeai>=0.8.0
 
-# XML Processing
-lxml>=4.9.0
-
-# AI Processing (for structured conversion)
+# AI Providers (Gemini Interactions API + OpenAI-compatible gateways like OpenRouter)
+google-genai>=3.5.0
 openai>=1.0.0
+pydantic>=2.0.0
 
 # Web Interface
 flask>=2.3.0
 flask-cors>=4.0.0
 
-# Export Tools
+# Templates & Exports
 jinja2>=3.1.0
+
+# Configuration
+python-dotenv>=1.0.0
