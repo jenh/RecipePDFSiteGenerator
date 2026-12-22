@@ -6,6 +6,7 @@ A privacy-first, reusable toolkit that turns photos of handwritten recipe cards 
 - **A local web app** with live search, category filtering, duplicate review, **Needs review** flags, photo zoom/rotate, inline editing, and single-page printing
 - **A static shareable website**
 - **A compact one-recipe-per-page PDF cookbook** ready to print or download directly from the web UI
+- **An EPUB 3.3 e-book** (with NCX fallback, zero extra dependencies) for Apple Books, Kindle, Kobo, and Calibre
 
 > **Privacy-first repo:** This repository commits **only the framework** plus a single synthetic demo recipe in [`examples/`](examples/). All personal family photos, OCR transcripts, XML recipes, `.env` secrets, and generated exports stay local and are ignored by Git.
 
@@ -52,7 +53,7 @@ python web/build_frontend.py
 python web/backend/app.py
 ```
 
-Open **http://localhost:5001** — Flask serves both the web interface and the `/api/*` backend from a single server.
+Open **http://localhost:5001** — Flask serves both the web interface and the `/api/*` backend from a single server. *(Do **not** serve `web/frontend/` separately with `http.server`—`app.js` uses relative `/api` URLs, so a static server will return 404 for `/api/*`.)*
 
 *(If you edit `web/frontend/index.template.html` or `.env` metadata, re-run `python web/build_frontend.py`.)*
 
@@ -60,7 +61,7 @@ Open **http://localhost:5001** — Flask serves both the web interface and the `
 
 ## Web Interface Features
 
-- **Live search & filters:** Multi-word AND search across titles, ingredients, directions, notes, categories, and sources; dynamic category dropdown; **Dupes only** and **Needs review (N)** toggles.
+- **Live search, sort & filters:** Multi-word AND search across titles, ingredients, directions, notes, categories, and sources; dynamic category dropdown; **Sort: Title A–Z / By Course** toggle; **Dupes only** and **Needs review (N)** toggles.
 - **Duplicate Detector:** Groups exact matches, same-title entries, and OCR-typo variants side-by-side with ingredient/step counts, thumbnails, **View**, and **Delete**.
 - **Needs Review workflow:** Automatically surfaces entries with missing/`Unknown` titles, missing ingredients or instructions, fragments, or suspected continuations, with a **Mark reviewed** button.
 - **Editing & photo lightbox:** Edit recipes inline, click photos to enlarge/rotate, and print any recipe onto one clean page with **Print Page**.
@@ -68,6 +69,8 @@ Open **http://localhost:5001** — Flask serves both the web interface and the `
   - **📱 Export Website** → generates `exports/website/`
   - **📖 Export Book** → compiles a compact one-recipe-per-page PDF and auto-downloads it
   - **📥 Download Latest PDF** → downloads the already-built PDF immediately
+  - **📲 Export EPUB** → builds an EPUB 3.3 e-book (with `--skip-fragments`) and auto-downloads it
+  - **📥 Download Latest EPUB** → downloads the already-built EPUB immediately
 
 ---
 
@@ -152,7 +155,7 @@ python pipeline/dedupe_recipes.py --mode all
 
 Keeps the most complete entry in each cluster (more ingredients + steps, notes, photo, yield, categories).
 
-### 5. Export Cookbook PDF & Static Website
+### 5. Export Cookbook PDF, EPUB & Static Website
 
 ```bash
 # One-recipe-per-page PDF cookbook (includes all XML files in data/xml/)
@@ -164,9 +167,19 @@ python pipeline/export_book.py --output exports/book --skip-fragments
 # Strictest filter: exclude everything flagged as Needs review (even minor OCR uncertainties)
 python pipeline/export_book.py --output exports/book --skip-review
 
-# Static website with single-page print styles
+# Plain alphabetical order (instead of course chapters + divider pages)
+python pipeline/export_book.py --output exports/book --skip-fragments --flat
+
+# EPUB 3.3 e-book (same flags: --skip-fragments, --skip-review, --flat, --xml-dir, --photos-dir, --title, --subtitle, --author, --intro-file, --cover-image)
+python pipeline/export_epub.py --output exports/epub --skip-fragments
+
+# Static website with single-page print styles (supports client-side search, filter, sort)
 python pipeline/export_website.py --output exports/website
 ```
+
+- By default, `export_book.py` and `export_epub.py` group recipes into classic cookbook courses (*Appetizers & Dips*, *Soups, Stews & Gumbos*, *Seafood*, *Poultry & Meat*, *Sides & Casseroles*, *Breads & Breakfast*, *Sauces & Fundamentals*, *Desserts & Sweets*) with chapter dividers, a clean single-column **Contents**, and one recipe per page/screen.
+- Both also auto-pick up original `<introduction>` text (or `--intro-file`) and optional cover photos (`--cover-image`).
+- `export_epub.py` uses only Python stdlib + Pillow (zero extra installs), embeds EXIF-rotated/compressed photos, and validates every generated XHTML/OPF/NCX file.
 
 > **Why did my book count differ?** Running `export_book.py` without flags prints *every* XML in `data/xml/` (including clipped `Unknown` scraps and method-only notes). Use `--skip-fragments` for a clean printable cookbook containing only complete recipes.
 
@@ -185,6 +198,7 @@ If `pdflatex` isn't installed, `export_book.py` still writes `exports/book/cookb
 │   ├── llm_client.py                # Gemini + OpenAI-compat client & cost estimator
 │   ├── dedupe_recipes.py            # Safe archival deduplicator CLI
 │   ├── export_book.py               # One-recipe-per-page LaTeX/PDF exporter
+│   ├── export_epub.py               # EPUB 3.3 e-book exporter (stdlib + Pillow)
 │   ├── export_website.py            # Static website exporter
 │   ├── ocr/process_photos.py        # EXIF rotation, HEIC conversion & OCR
 │   └── ai/text_to_xml.py            # Multi-page grouping & RecipeML converter
@@ -217,7 +231,7 @@ If `pdflatex` isn't installed, `export_book.py` still writes `exports/book/cookb
 - `.env` and API keys
 - `photos/`, `non-recipe-photos/`, `To_DO/`, `backups/`, `tmp/`, `tmp-small/`
 - `data/originals/*`, `data/processed/*`, `data/ocr_output/*`, `data/xml/*`
-- `exports/book/*` (including `.pdf` and `.tex`) and `exports/website/*`
+- `exports/book/*` (including `.pdf` and `.tex`), `exports/epub/*` (including `.epub`), and `exports/website/*`
 - `web/frontend/index.html` and `templates/website/*` (generated from `.env` metadata)
 - Local scratch files (`.aider*`, `autogen-*.md`, `TODO.txt`)
 

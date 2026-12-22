@@ -24,6 +24,7 @@ from pipeline.recipe_utils import (
     assign_recipe_chapter,
     chapter_sort_index,
     find_imagemagick_binary,
+    load_book_introduction,
     parse_recipeml,
 )
 
@@ -84,6 +85,8 @@ def escape_latex(text):
         '⅞': r'7/8',
         # Other common Unicode characters
         '°': r'$^\circ$',
+        '\u2109': r'$^\circ$F',
+        '\u2103': r'$^\circ$C',
         '–': r'--',
         '—': r'---',
         '\u2018': r"'",
@@ -123,9 +126,10 @@ def auto_rotate_image(src_path, dest_path, max_width=1200, quality=78):
         shutil.copy2(src_path, dest_path)
         return False
 
-def copy_recipe_photos(recipes, output_dir):
+def copy_recipe_photos(recipes, output_dir, photos_dirs=None):
     """Copy and process recipe photos for LaTeX"""
     photos_dir = output_dir / 'photos'
+    search_dirs = [Path(d) for d in (photos_dirs or (Path('data/processed'), Path('photos')))]
 
     # Clear existing photos and recreate directory to ensure fresh copies
     if photos_dir.exists():
@@ -139,11 +143,11 @@ def copy_recipe_photos(recipes, output_dir):
         photo_extensions = ['.jpg', '.jpeg', '.png']
         photo_found = False
 
-        # Try explicit <photo> reference first
+        # Try explicit <photo> / <media><image src=...> reference first
         photo_file = recipe.get('photo_file')
         if photo_file:
             safe_name = Path(photo_file).name
-            for candidate_dir in (Path('data/processed'), Path('photos')):
+            for candidate_dir in search_dirs:
                 candidate = candidate_dir / safe_name
                 if candidate.exists():
                     dest_path = photos_dir / f"{recipe_id}.jpg"
@@ -152,36 +156,23 @@ def copy_recipe_photos(recipes, output_dir):
                     photo_found = True
                     break
 
-        # Try processed photos first
+        # Try stem match across search directories
         if not photo_found:
-            processed_dir = Path('data/processed')
-            if processed_dir.exists():
-                for ext in photo_extensions:
-                    photo_path = processed_dir / f"{recipe_id}{ext}"
-                    if photo_path.exists():
-                        dest_path = photos_dir / f"{recipe_id}.jpg"  # Always save as JPG
-                        auto_rotate_image(photo_path, dest_path)
-                        recipe['photo_path'] = f"photos/{recipe_id}.jpg"
-                        photo_found = True
-                        break
-
-        # Try original photos
-        if not photo_found:
-            originals_dir = Path('photos')
-            if originals_dir.exists():
+            for candidate_dir in search_dirs:
+                if not candidate_dir.exists():
+                    continue
                 for ext in photo_extensions + ['.HEIC']:
-                    photo_path = originals_dir / f"{recipe_id}{ext}"
+                    photo_path = candidate_dir / f"{recipe_id}{ext}"
                     if photo_path.exists():
-                        dest_path = photos_dir / f"{recipe_id}.jpg"  # Always save as JPG
+                        dest_path = photos_dir / f"{recipe_id}.jpg"
                         if ext.lower() == '.heic':
-                            # Convert HEIC to JPG first, then auto-rotate
                             temp_jpg = photos_dir / f"{recipe_id}_temp.jpg"
                             im_bin = find_imagemagick_binary()
                             if im_bin:
                                 try:
                                     subprocess.run([im_bin, str(photo_path), str(temp_jpg)], check=True)
                                     auto_rotate_image(temp_jpg, dest_path)
-                                    temp_jpg.unlink()  # Remove temp file
+                                    temp_jpg.unlink()
                                     recipe['photo_path'] = f"photos/{recipe_id}.jpg"
                                     photo_found = True
                                 except (subprocess.CalledProcessError, FileNotFoundError):
@@ -193,27 +184,26 @@ def copy_recipe_photos(recipes, output_dir):
                             recipe['photo_path'] = f"photos/{recipe_id}.jpg"
                             photo_found = True
                         break
+                if photo_found:
+                    break
 
-def load_all_recipes():
-    """Load all recipes from XML files"""
-    xml_dir = Path('data/xml')
+def load_all_recipes(xml_dir='data/xml'):
+    """Load all recipes recursively from RecipeML XML files"""
+    xml_dir = Path(xml_dir)
     recipes = []
 
     if not xml_dir.exists():
-        print("No XML directory found. Run the OCR and AI processing first.")
+        print(f"No XML directory found at {xml_dir}.")
         return recipes
 
-    for xml_file in xml_dir.glob('*.xml'):
-        if xml_file.name.endswith('_summary.json'):
-            continue
-
+    for xml_file in sorted(xml_dir.rglob('*.xml')):
         recipe = parse_recipeml(xml_file)
         if recipe:
             recipe['id'] = xml_file.stem
             recipes.append(recipe)
 
     # Sort recipes by title
-    recipes.sort(key=lambda r: r.get('title', '').lower())
+    recipes.sort(key=lambda r: (r.get('title') or '').lower())
     return recipes
 
 def create_latex_template(config):
@@ -247,9 +237,9 @@ def create_latex_template(config):
 }
 
 % Colors
-\definecolor{recipecolor}{RGB}{139,69,19}
-\definecolor{lightbrown}{RGB}{248,244,236}
-\definecolor{softborder}{RGB}{210,185,155}
+\definecolor{recipecolor}{RGB}{0,51,102}
+\definecolor{lightbrown}{RGB}{241,245,250}
+\definecolor{softborder}{RGB}{194,207,223}
 
 % Hyperref package (must be loaded after color definitions)
 \usepackage[
@@ -388,14 +378,15 @@ def create_latex_template(config):
 % Title page
 \begin{titlepage}
     \centering
-    \vspace*{3cm}
+    \vspace*{1.5cm}
 
     {\Huge\bfseries\color{recipecolor} {{ cookbook_title }} \par}
-    \vspace{1cm}
+    \vspace{0.7cm}
     {\Large\itshape {{ cookbook_subtitle }} \par}
-    \vspace{2cm}
+    \vspace{1.2cm}
+    {{ cover_image_block }}
     {\color{recipecolor}\rule{0.45\textwidth}{1pt}\par}
-    \vspace{1cm}
+    \vspace{0.8cm}
     {\large {{ recipe_count }} Family Recipes \par}
 
     \vfill
@@ -421,12 +412,7 @@ def create_latex_template(config):
 \addcontentsline{toc}{section}{Introduction}
 \pdfbookmark[1]{Introduction}{introduction}
 
-This collection contains {{ recipe_count }} cherished family recipes, digitally preserved for future generations. Each recipe has been carefully transcribed from handwritten originals while maintaining the authentic character and personal touches that make these recipes special.
-
-Each recipe is formatted to fit neatly on a single page—ready to print, sleeve, or cook from right on the counter.
-
-\vspace{1em}
-\noindent May these recipes bring the same joy, comfort, and delicious memories to your table as they have to ours.
+{{ intro_content }}
 
 \clearpage
 
@@ -572,13 +558,25 @@ def generate_recipe_latex(recipe):
 
     return '\n'.join(latex)
 
-def generate_book(output_dir, skip_review=False, skip_fragments=False, flat=False):
+def generate_book(
+    output_dir,
+    skip_review=False,
+    skip_fragments=False,
+    flat=False,
+    xml_dir='data/xml',
+    photos_dir=None,
+    title=None,
+    subtitle=None,
+    author=None,
+    intro_file=None,
+    cover_image=None,
+):
     """Generate the complete cookbook"""
     output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print("Loading recipes...")
-    recipes = load_all_recipes()
+    recipes = load_all_recipes(xml_dir=xml_dir)
 
     if skip_review:
         before = len(recipes)
@@ -606,7 +604,8 @@ def generate_book(output_dir, skip_review=False, skip_fragments=False, flat=Fals
 
     # Copy photos
     print("Processing photos...")
-    copy_recipe_photos(recipes, output_dir)
+    photo_sources = (Path(photos_dir),) if photos_dir else None
+    copy_recipe_photos(recipes, output_dir, photos_dirs=photo_sources)
 
     # Generate LaTeX content (grouped by course/chapter by default, or flat A-Z with --flat)
     print("Generating LaTeX content...")
@@ -627,15 +626,62 @@ def generate_book(output_dir, skip_review=False, skip_fragments=False, flat=Fals
             if chap != current_chap:
                 current_chap = chap
                 cnt = chapter_counts[chap]
-                subtitle = f"{cnt} {'recipe' if cnt == 1 else 'recipes'}"
-                blocks.append(f"\\cookchapter{{{escape_latex(chap)}}}{{{subtitle}}}")
+                subtitle_txt = f"{cnt} {'recipe' if cnt == 1 else 'recipes'}"
+                blocks.append(f"\\cookchapter{{{escape_latex(chap)}}}{{{subtitle_txt}}}")
             blocks.append(generate_recipe_latex(recipe))
         recipe_content = '\n\n'.join(blocks)
 
     # Create main LaTeX document
     config = get_config()
+    if title:
+        config['collection_title'] = title
+        config['pdf_title'] = title
+    if subtitle:
+        config['collection_subtitle'] = subtitle
+    if author:
+        config['author_name'] = author
+        config['pdf_author'] = author
+        config['copyright_holder'] = author
     template = create_latex_template(config)
-    latex_content = template.replace('{{ cookbook_title }}', config['collection_title'])
+
+    # Prefer original authored introduction if found (XML <introduction> or intro file)
+    custom_intro = load_book_introduction(xml_dir=xml_dir, intro_file=intro_file)
+    if custom_intro:
+        print(f"Using original introduction ({len(custom_intro)} paragraph(s))")
+        intro_content = '\n\n\\vspace{0.75em}\n\n'.join(
+            f"\\noindent {escape_latex(p)}" for p in custom_intro
+        )
+    else:
+        intro_content = (
+            f"This collection contains {len(recipes)} cherished family recipes, digitally preserved "
+            "for future generations. Each recipe has been carefully transcribed from handwritten originals "
+            "while maintaining the authentic character and personal touches that make these recipes special.\n\n"
+            "Each recipe is formatted to fit neatly on a single page---ready to print, sleeve, or cook from "
+            "right on the counter.\n\n"
+            "\\vspace{1em}\n"
+            "\\noindent May these recipes bring the same joy, comfort, and delicious memories to your table "
+            "as they have to ours."
+        )
+
+    # Copy optional cover photo for title page
+    cover_image_block = ''
+    if cover_image:
+        cover_src = Path(cover_image)
+        if cover_src.is_file():
+            cover_dest = output_dir / 'photos' / 'cover.jpg'
+            auto_rotate_image(cover_src, cover_dest, max_width=1400, quality=84)
+            cover_image_block = (
+                "\\fcolorbox{softborder}{white}{"
+                "\\includegraphics[width=0.72\\textwidth,height=4.0in,keepaspectratio]{photos/cover.jpg}"
+                "}\\par\\vspace{1.2cm}\n"
+            )
+            print(f"Using cover image: {cover_src.name}")
+        else:
+            print(f"Warning: --cover-image not found: {cover_src}")
+
+    latex_content = template.replace('{{ cover_image_block }}', cover_image_block)
+    latex_content = latex_content.replace('{{ intro_content }}', intro_content)
+    latex_content = latex_content.replace('{{ cookbook_title }}', config['collection_title'])
     latex_content = latex_content.replace('{{ cookbook_subtitle }}', config['collection_subtitle'])
     latex_content = latex_content.replace('{{ author_name }}', config['author_name'])
     latex_content = latex_content.replace('{{ generation_date }}', datetime.now().strftime('%B %Y'))
@@ -699,13 +745,32 @@ def main():
 
     parser = argparse.ArgumentParser(description='Generate PDF cookbook from recipes')
     parser.add_argument('--output', default='exports/book', help='Output directory for book')
+    parser.add_argument('--xml-dir', default='data/xml', help='Input directory containing RecipeML XML files (searched recursively)')
+    parser.add_argument('--photos-dir', help='Optional custom photos directory (e.g. ../OtherCollection/Recipes/Images)')
+    parser.add_argument('--title', help='Override collection title from .env')
+    parser.add_argument('--subtitle', help='Override collection subtitle from .env')
+    parser.add_argument('--author', help='Override author name from .env')
+    parser.add_argument('--intro-file', help='Optional custom introduction file (.xml with <introduction>, .txt, or .md)')
+    parser.add_argument('--cover-image', help='Optional cover photo to display on the title page')
     parser.add_argument('--skip-review', action='store_true', help='Exclude all recipes flagged as needs_review')
     parser.add_argument('--skip-fragments', action='store_true', help='Exclude only Unknown titles, fragments, and recipes missing ingredients or instructions')
     parser.add_argument('--flat', action='store_true', help='List recipes flat A-Z instead of grouping by course/category')
 
     args = parser.parse_args()
 
-    success = generate_book(args.output, skip_review=args.skip_review, skip_fragments=args.skip_fragments, flat=args.flat)
+    success = generate_book(
+        args.output,
+        skip_review=args.skip_review,
+        skip_fragments=args.skip_fragments,
+        flat=args.flat,
+        xml_dir=args.xml_dir,
+        photos_dir=args.photos_dir,
+        title=args.title,
+        subtitle=args.subtitle,
+        author=args.author,
+        intro_file=args.intro_file,
+        cover_image=args.cover_image,
+    )
     if not success:
         exit(1)
 

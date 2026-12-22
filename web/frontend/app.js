@@ -136,6 +136,7 @@ function setupEventListeners() {
 function setupExportButtons() {
     const exportWebsiteBtn = document.getElementById('exportWebsiteBtn');
     const exportBookBtn = document.getElementById('exportBookBtn');
+    const exportEpubBtn = document.getElementById('exportEpubBtn');
 
     if (exportWebsiteBtn) {
         exportWebsiteBtn.addEventListener('click', exportWebsite);
@@ -143,6 +144,10 @@ function setupExportButtons() {
 
     if (exportBookBtn) {
         exportBookBtn.addEventListener('click', exportBook);
+    }
+
+    if (exportEpubBtn) {
+        exportEpubBtn.addEventListener('click', exportEpub);
     }
 }
 
@@ -608,7 +613,7 @@ function displayRecipeDetails(recipe) {
     recipeView.innerHTML = `
         <div class="recipe-view-actions" style="margin-bottom: 1rem;">
             <button class="edit-btn" onclick="startEditing()">Edit Recipe</button>
-            <button class="edit-btn" onclick="window.print()" style="background: #5c4033;">Print Page</button>
+            <button class="edit-btn" onclick="window.print()" style="background: #2c5282;">Print Page</button>
         </div>
 
         ${recipe.needs_review ? `
@@ -649,7 +654,7 @@ function displayRecipeDetails(recipe) {
         </div>
 
         ${recipe.notes ? `
-            <div style="margin-top: 2rem; padding: 1rem; background: #f9f7f4; border-radius: 8px;">
+            <div style="margin-top: 2rem; padding: 1rem; background: #f4f7fa; border-radius: 8px;">
                 <h3>Notes</h3>
                 <p>${escapeHtml(recipe.notes)}</p>
             </div>
@@ -1040,6 +1045,46 @@ async function exportBook(event) {
 
     } catch (error) {
         showError('Book export failed: ' + error.message);
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = originalText;
+        }
+    }
+}
+
+async function exportEpub(event) {
+    const btn = (event && event.currentTarget) || document.getElementById('exportEpubBtn');
+    const originalText = btn ? btn.textContent : '📲 Export EPUB';
+
+    try {
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '⏳ Building EPUB...';
+        }
+
+        const response = await apiCall('/export/epub', {
+            method: 'POST'
+        });
+
+        if (response.success) {
+            const downloadUrl = response.download_url ? `${API_BASE}${response.download_url}` : null;
+            const sizeLabel = response.size_bytes ? ` (${formatFileSize(response.size_bytes)})` : '';
+            const filename = response.filename || 'GrannysRecipes-Cookbook.epub';
+
+            if (downloadUrl) {
+                triggerDownload(downloadUrl, filename);
+            }
+
+            const links = downloadUrl
+                ? [{ url: downloadUrl, label: 'Download EPUB again', download: filename }]
+                : [];
+            showSuccessWithLinks(`✓ ${response.message}${sizeLabel}`, links, 15000);
+        } else {
+            showError(`EPUB export failed: ${response.error}`);
+        }
+    } catch (error) {
+        showError('EPUB export failed: ' + error.message);
     } finally {
         if (btn) {
             btn.disabled = false;

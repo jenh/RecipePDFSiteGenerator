@@ -68,12 +68,15 @@ web/frontend/index.html
 templates/website/*
 !templates/website/.gitkeep
 
-# Generated exports (website & PDF cookbook)
+# Generated exports (website, PDF cookbook, & EPUB e-book)
 exports/website/*
 !exports/website/.gitkeep
 exports/book/*
 !exports/book/.gitkeep
 !exports/book/COMPILE_INSTRUCTIONS.md
+exports/epub/*
+!exports/epub/.gitkeep
+exports/snider/
 
 # Large raw image files anywhere in repo
 *.heic

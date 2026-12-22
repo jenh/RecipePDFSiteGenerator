@@ -28,89 +28,146 @@ def slugify(text, max_length=48):
     return (cleaned[:max_length].rstrip('_')) or 'recipe'
 
 
+def _clean_elem_text(elem):
+    """Return flattened whitespace-normalized inner text of an XML element."""
+    if elem is None:
+        return ''
+    return re.sub(r'\s+', ' ', ''.join(elem.itertext())).strip()
+
+
+def _parse_single_ing(ing, section=''):
+    """Parse one <ing> element including optional <prep>, <ing-note>, and <alt-ing>."""
+    ingredient = {'item': '', 'amount': '', 'unit': '', 'prep': ''}
+    if section:
+        ingredient['section'] = section
+
+    amt = ing.find('amt')
+    if amt is not None:
+        qty = amt.find('qty')
+        unit = amt.find('unit')
+        if qty is not None:
+            ingredient['amount'] = _clean_elem_text(qty)
+        if unit is not None:
+            ingredient['unit'] = _clean_elem_text(unit)
+
+    item = ing.find('item')
+    if item is not None:
+        ingredient['item'] = _clean_elem_text(item)
+
+    prep_parts = []
+    prep = ing.find('prep')
+    if prep is not None:
+        prep_text = _clean_elem_text(prep)
+        if prep_text:
+            prep_parts.append(prep_text)
+
+    alt_items = []
+    for alt in ing.findall('alt-ing'):
+        alt_text = _clean_elem_text(alt.find('item') if alt.find('item') is not None else alt)
+        if alt_text:
+            alt_items.append(alt_text)
+    if alt_items:
+        prep_parts.append('or ' + ' / '.join(alt_items))
+
+    for ing_note in ing.findall('ing-note'):
+        note_text = _clean_elem_text(ing_note)
+        if note_text:
+            prep_parts.append(note_text)
+
+    if prep_parts:
+        ingredient['prep'] = '; '.join(prep_parts)
+
+    return ingredient
+
+
 def parse_recipeml(xml_path):
-    """Parse a RecipeML XML file into a JSON-serializable dict."""
+    """Parse a RecipeML XML file (supporting both <recipeml><recipe> and bare <recipe>)."""
     try:
         tree = ET.parse(xml_path)
         root = tree.getroot()
 
-        recipe = {}
+        recipe_elem = root if root.tag == 'recipe' else root.find('.//recipe')
+        if recipe_elem is None:
+            return None
 
-        head = root.find('.//head')
-        if head is not None:
-            recipe['title'] = head.findtext('title', '')
-            recipe['source'] = head.findtext('source', '')
-            recipe['date'] = head.findtext('date', '')
-            recipe['description'] = head.findtext('description', '')
-            recipe['yield'] = head.findtext('yield', '')
-            recipe['preptime'] = head.findtext('preptime', '')
-            recipe['cooktime'] = head.findtext('cooktime', '')
-            photo_ref = head.findtext('photo', '')
-            if photo_ref:
-                recipe['photo_file'] = sanitize_filename(photo_ref)
+        head = recipe_elem.find('head')
+        if head is None:
+            return None
 
-            recipe['needs_review'] = (head.findtext('needs_review', '') or '').strip().lower() == 'true'
-            recipe['review_reason'] = (head.findtext('review_reason', '') or '').strip()
-            recipe['is_fragment'] = (head.findtext('is_fragment', '') or '').strip().lower() == 'true'
-            recipe['inferred_ingredients'] = (head.findtext('inferred_ingredients', '') or '').strip().lower() == 'true'
-            recipe['continuation_of'] = (head.findtext('continuation_of', '') or '').strip()
+        recipe = {
+            'title': _clean_elem_text(head.find('title')),
+            'source': _clean_elem_text(head.find('source')),
+            'date': _clean_elem_text(head.find('date')),
+            'description': _clean_elem_text(head.find('description')),
+            'yield': _clean_elem_text(head.find('yield')),
+            'preptime': _clean_elem_text(head.find('preptime')),
+            'cooktime': _clean_elem_text(head.find('cooktime')),
+            'categories': [],
+            'needs_review': (head.findtext('needs_review', '') or '').strip().lower() == 'true',
+            'review_reason': (head.findtext('review_reason', '') or '').strip(),
+            'is_fragment': (head.findtext('is_fragment', '') or '').strip().lower() == 'true',
+            'inferred_ingredients': (head.findtext('inferred_ingredients', '') or '').strip().lower() == 'true',
+            'continuation_of': (head.findtext('continuation_of', '') or '').strip(),
+        }
 
-            categories = head.find('categories')
-            recipe['categories'] = (
-                [cat.text for cat in categories.findall('cat') if cat.text]
-                if categories is not None
-                else []
-            )
-        else:
-            recipe.update({
-                'title': '',
-                'source': '',
-                'date': '',
-                'description': '',
-                'yield': '',
-                'preptime': '',
-                'cooktime': '',
-                'categories': [],
-                'needs_review': False,
-                'review_reason': '',
-                'is_fragment': False,
-                'inferred_ingredients': False,
-                'continuation_of': '',
-            })
+        photo_ref = head.findtext('photo', '')
+        if not photo_ref:
+            img_elem = recipe_elem.find('.//media/image')
+            if img_elem is not None:
+                photo_ref = img_elem.attrib.get('src', '') or (img_elem.text or '')
+        if photo_ref:
+            recipe['photo_file'] = sanitize_filename(photo_ref)
 
-        ingredients_elem = root.find('.//ingredients')
+        categories = head.find('categories')
+        if categories is not None:
+            recipe['categories'] = [
+                _clean_elem_text(cat) for cat in categories.findall('cat') if _clean_elem_text(cat)
+            ]
+
+        # Ingredients: support both flat <ing> and grouped <ing-div> sections
+        ingredients_elem = recipe_elem.find('ingredients')
         recipe['ingredients'] = []
         if ingredients_elem is not None:
-            for ing in ingredients_elem.findall('ing'):
-                ingredient = {'item': '', 'amount': '', 'unit': '', 'prep': ''}
-                amt = ing.find('amt')
-                if amt is not None:
-                    qty = amt.find('qty')
-                    unit = amt.find('unit')
-                    if qty is not None:
-                        ingredient['amount'] = qty.text or ''
-                    if unit is not None:
-                        ingredient['unit'] = unit.text or ''
+            for child in ingredients_elem:
+                if child.tag == 'ing':
+                    recipe['ingredients'].append(_parse_single_ing(child))
+                elif child.tag == 'ing-div':
+                    div_title = _clean_elem_text(child.find('title'))
+                    for ing in child.findall('ing'):
+                        recipe['ingredients'].append(_parse_single_ing(ing, section=div_title))
 
-                item = ing.find('item')
-                if item is not None:
-                    ingredient['item'] = item.text or ''
+        # Directions: support both flat <step> and grouped <dir-div> sections
+        directions_elem = recipe_elem.find('directions')
+        recipe['directions'] = []
+        if directions_elem is not None:
+            for child in directions_elem:
+                if child.tag == 'step':
+                    text = _clean_elem_text(child)
+                    if text:
+                        recipe['directions'].append(text)
+                elif child.tag == 'dir-div':
+                    div_title = _clean_elem_text(child.find('title'))
+                    for step in child.findall('step'):
+                        text = _clean_elem_text(step)
+                        if text:
+                            prefix = f"[{div_title}] " if div_title else ''
+                            recipe['directions'].append(f"{prefix}{text}")
 
-                prep = ing.find('prep')
-                if prep is not None:
-                    ingredient['prep'] = prep.text or ''
+        # Collect ALL <note> elements across the recipe, plus optional <equipment> tools
+        notes_parts = []
+        seen_notes = set()
+        for note_elem in recipe_elem.findall('.//note'):
+            text = _clean_elem_text(note_elem)
+            if text and text not in seen_notes:
+                seen_notes.add(text)
+                notes_parts.append(text)
 
-                recipe['ingredients'].append(ingredient)
+        tools = [_clean_elem_text(tool) for tool in recipe_elem.findall('.//equipment/tool')]
+        tools = [t for t in tools if t]
+        if tools:
+            notes_parts.append('Equipment: ' + ', '.join(tools))
 
-        directions_elem = root.find('.//directions')
-        recipe['directions'] = (
-            [step.text for step in directions_elem.findall('step') if step.text]
-            if directions_elem is not None
-            else []
-        )
-
-        note_elem = root.find('.//note')
-        recipe['notes'] = note_elem.text if note_elem is not None and note_elem.text else ''
+        recipe['notes'] = '\n\n'.join(notes_parts)
 
         # Attach derived review reasons (handles both explicit XML tags and older recipes)
         derived_reasons = compute_review_reasons(recipe)
@@ -233,6 +290,70 @@ def find_photo_filename(recipe_id, recipe=None, processed_dir=Path('data/process
 def find_imagemagick_binary():
     """Return ImageMagick v7 ('magick') or v6 ('convert') binary path, or None."""
     return shutil.which('magick') or shutil.which('convert')
+
+
+def _extract_intro_paragraphs_from_xml(xml_path):
+    """Extract paragraph list from an <introduction> tag in a master RecipeML XML file."""
+    try:
+        root = ET.parse(xml_path).getroot()
+    except Exception:
+        return None
+
+    intro_elem = root.find('.//introduction')
+    if intro_elem is None:
+        return None
+
+    paragraphs = []
+    p_elems = intro_elem.findall('p')
+    if p_elems:
+        for p in p_elems:
+            text = _clean_elem_text(p)
+            if text:
+                paragraphs.append(text)
+    else:
+        text = _clean_elem_text(intro_elem)
+        if text:
+            paragraphs.append(text)
+
+    return paragraphs or None
+
+
+def load_book_introduction(xml_dir='data/xml', intro_file=None):
+    """
+    Find an authored cookbook introduction (returns list of paragraphs or None).
+    Checks:
+      1. Explicit intro_file (.xml with <introduction>, or plain text/markdown).
+      2. Top-level *.xml inside xml_dir containing an <introduction> element.
+      3. introduction.txt / intro.txt / introduction.md in xml_dir or its parent.
+    """
+    if intro_file:
+        p = Path(intro_file)
+        if not p.exists():
+            print(f"Warning: --intro-file not found: {p}")
+            return None
+        if p.suffix.lower() == '.xml':
+            return _extract_intro_paragraphs_from_xml(p)
+        raw = p.read_text(encoding='utf-8').strip()
+        paras = [re.sub(r'\s+', ' ', block).strip() for block in re.split(r'\n\s*\n', raw) if block.strip()]
+        return paras or None
+
+    xml_dir = Path(xml_dir)
+    if xml_dir.exists():
+        for xml_file in sorted(xml_dir.glob('*.xml')):
+            paras = _extract_intro_paragraphs_from_xml(xml_file)
+            if paras:
+                return paras
+
+        for candidate_dir in (xml_dir, xml_dir.parent):
+            for name in ('introduction.txt', 'intro.txt', 'introduction.md'):
+                candidate = candidate_dir / name
+                if candidate.is_file():
+                    raw = candidate.read_text(encoding='utf-8').strip()
+                    paras = [re.sub(r'\s+', ' ', block).strip() for block in re.split(r'\n\s*\n', raw) if block.strip()]
+                    if paras:
+                        return paras
+
+    return None
 
 
 # Classic cookbook course order (first matching rule wins for primary chapter)

@@ -17,7 +17,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from pipeline.recipe_utils import find_imagemagick_binary, find_photo_filename, parse_recipeml
+from pipeline.recipe_utils import (
+    BOOK_CHAPTERS,
+    assign_recipe_chapter,
+    find_imagemagick_binary,
+    find_photo_filename,
+    load_book_introduction,
+    parse_recipeml,
+)
 
 # Load environment variables
 load_dotenv()
@@ -36,30 +43,55 @@ def get_config():
         'output_dir': os.getenv('OUTPUT_DIR', 'output')
     }
 
-def load_all_recipes():
-    """Load all recipes from XML files"""
-    xml_dir = Path('data/xml')
+def load_all_recipes(xml_dir='data/xml', photos_dir=None):
+    """Load all recipes recursively from RecipeML XML files"""
+    xml_dir = Path(xml_dir)
     recipes = []
 
     if not xml_dir.exists():
-        print("No XML directory found. Run the OCR and AI processing first.")
+        print(f"No XML directory found at {xml_dir}.")
         return recipes
 
-    for xml_file in sorted(xml_dir.glob('*.xml')):
+    processed_dir = Path(photos_dir) if photos_dir else Path('data/processed')
+    originals_dir = Path(photos_dir) if photos_dir else Path('photos')
+
+    for xml_file in sorted(xml_dir.rglob('*.xml')):
         recipe = parse_recipeml(xml_file)
         if recipe:
             recipe['id'] = xml_file.stem
             recipe['slug'] = generate_recipe_slug(recipe.get('title', xml_file.stem))
 
-            photo_name = find_photo_filename(xml_file.stem, recipe=recipe)
+            photo_name = find_photo_filename(
+                xml_file.stem,
+                recipe=recipe,
+                processed_dir=processed_dir,
+                originals_dir=originals_dir,
+            )
             if photo_name:
                 if photo_name.lower().endswith('.heic'):
                     recipe['photo'] = f"photos/{Path(photo_name).stem}.jpg"
                 else:
                     recipe['photo'] = f"photos/{photo_name}"
 
+            recipe['chapter'] = recipe.get('chapter') or assign_recipe_chapter(recipe)
+            search_parts = [
+                recipe.get('title', ''),
+                recipe.get('description', ''),
+                recipe.get('source', ''),
+                recipe.get('notes', ''),
+                recipe.get('chapter', ''),
+                ' '.join(recipe.get('categories') or []),
+                ' '.join(recipe.get('directions') or []),
+                ' '.join(
+                    f"{ing.get('amount', '')} {ing.get('unit', '')} {ing.get('item', '')} {ing.get('prep', '')}"
+                    for ing in (recipe.get('ingredients') or [])
+                ),
+            ]
+            recipe['search_text'] = ' '.join(p for p in search_parts if p).lower()
+
             recipes.append(recipe)
 
+    recipes.sort(key=lambda r: (r.get('title') or '').lower())
     return recipes
 def generate_recipe_slug(title):
     """Generate URL-friendly slug from recipe title"""
@@ -68,7 +100,7 @@ def generate_recipe_slug(title):
     slug = re.sub(r'[-\s]+', '-', slug)
     return slug.strip('-')
 
-def copy_static_assets(output_dir):
+def copy_static_assets(output_dir, photos_dir_override=None):
     """Copy CSS, JS, and other static assets"""
     static_dir = output_dir / 'static'
     static_dir.mkdir(exist_ok=True)
@@ -80,6 +112,15 @@ def copy_static_assets(output_dir):
     # Clear existing photos to ensure fresh copies
     for existing_photo in photos_dir.glob('*'):
         existing_photo.unlink()
+
+    if photos_dir_override:
+        source_dir = Path(photos_dir_override)
+        if source_dir.exists():
+            for photo in sorted(source_dir.glob('*')):
+                if photo.is_file() and photo.suffix.lower() in ('.jpg', '.jpeg', '.png'):
+                    shutil.copy2(photo, photos_dir)
+                    print(f"Copied photo: {photo.name}")
+        return
 
     # Copy from processed photos first (these are the converted/processed versions)
     processed_dir = Path('data/processed')
@@ -154,9 +195,45 @@ def create_templates(config):
     index_template = """{% extends "base.html" %}
 
 {% block content %}
-<div class="recipe-grid">
+{% if introduction or cover_image %}
+<section class="book-intro">
+    {% if cover_image %}
+    <div class="cover-photo-wrap">
+        <img src="{{ cover_image }}" alt="Collection cover photo" class="cover-photo">
+    </div>
+    {% endif %}
+    {% if introduction %}
+    <h2>Introduction</h2>
+    {% for para in introduction %}
+    <p>{{ para }}</p>
+    {% endfor %}
+    {% endif %}
+</section>
+{% endif %}
+{% if recipes %}
+<section class="search-section" aria-label="Search recipes">
+    <div class="search-controls">
+        <input type="search" id="searchInput" placeholder="Search by title, ingredient, category, or directions..." autocomplete="off">
+        <select id="categoryFilter" aria-label="Filter by category">
+            <option value="">All Categories</option>
+        </select>
+        <select id="sortSelect" aria-label="Sort recipes">
+            <option value="title">Sort: Title A–Z</option>
+            <option value="chapter">Sort: By Course</option>
+        </select>
+        <button type="button" class="clear-btn" id="clearFiltersBtn">Clear</button>
+    </div>
+    <div id="recipeStats" class="recipe-stats">Showing all {{ recipes | length }} recipes</div>
+</section>
+{% endif %}
+
+<div class="recipe-grid" id="recipeGrid">
     {% for recipe in recipes %}
-    <div class="recipe-card">
+    <div class="recipe-card"
+         data-title="{{ (recipe.title or 'Untitled Recipe') | e }}"
+         data-chapter="{{ (recipe.chapter or 'Other Favorites') | e }}"
+         data-categories="{{ (recipe.categories | join('||')) | e }}"
+         data-search="{{ (recipe.search_text or '') | e }}">
         <a href="recipe-{{ recipe.slug }}.html">
             <div class="recipe-image">
                 {% if recipe.photo %}
@@ -177,16 +254,164 @@ def create_templates(config):
                 {% if recipe.description %}
                 <p>{{ recipe.description }}</p>
                 {% endif %}
+                {% if recipe.categories %}
+                <div class="card-categories">
+                    {% for cat in recipe.categories[:4] %}
+                    <span class="category-tag">{{ cat }}</span>
+                    {% endfor %}
+                </div>
+                {% endif %}
             </div>
         </a>
     </div>
     {% endfor %}
 </div>
 
+<div class="no-recipes" id="noMatches" style="display: none;">
+    <p>No recipes match your search. Try different keywords or click Clear.</p>
+</div>
+
 {% if not recipes %}
 <div class="no-recipes">
     <p>No recipes found. Please process some photos first!</p>
 </div>
+{% endif %}
+
+{% if recipes %}
+<script>
+(function() {
+    const CHAPTER_ORDER = [
+        'Appetizers & Dips',
+        'Soups, Stews & Gumbos',
+        'Seafood',
+        'Poultry & Meat',
+        'Sides & Casseroles',
+        'Breads & Breakfast',
+        'Sauces & Fundamentals',
+        'Desserts & Sweets',
+        'Other Favorites'
+    ];
+    const grid = document.getElementById('recipeGrid');
+    const searchInput = document.getElementById('searchInput');
+    const categoryFilter = document.getElementById('categoryFilter');
+    const sortSelect = document.getElementById('sortSelect');
+    const clearBtn = document.getElementById('clearFiltersBtn');
+    const statsEl = document.getElementById('recipeStats');
+    const noMatchesEl = document.getElementById('noMatches');
+    if (!grid) return;
+
+    const cards = Array.from(grid.querySelectorAll('.recipe-card'));
+
+    // Populate category dropdown (case-insensitive dedupe)
+    const catMap = new Map();
+    cards.forEach(card => {
+        const raw = card.getAttribute('data-categories') || '';
+        raw.split('||').forEach(cat => {
+            const trimmed = cat.trim();
+            if (trimmed && !catMap.has(trimmed.toLowerCase())) {
+                catMap.set(trimmed.toLowerCase(), trimmed);
+            }
+        });
+    });
+    Array.from(catMap.entries())
+        .sort((a, b) => a[1].localeCompare(b[1], undefined, { sensitivity: 'base' }))
+        .forEach(([key, label]) => {
+            const opt = document.createElement('option');
+            opt.value = key;
+            opt.textContent = label;
+            categoryFilter.appendChild(opt);
+        });
+
+    function chapterRank(name) {
+        const i = CHAPTER_ORDER.indexOf(name);
+        return i === -1 ? CHAPTER_ORDER.length : i;
+    }
+
+    function applyFilters() {
+        const query = (searchInput.value || '').trim().toLowerCase();
+        const terms = query ? query.split(/\\s+/).filter(Boolean) : [];
+        const selectedCat = categoryFilter.value;
+        const sortMode = sortSelect.value;
+
+        const visible = cards.filter(card => {
+            if (selectedCat) {
+                const cats = (card.getAttribute('data-categories') || '')
+                    .split('||')
+                    .map(c => c.trim().toLowerCase());
+                if (!cats.includes(selectedCat)) return false;
+            }
+            if (terms.length > 0) {
+                const haystack = card.getAttribute('data-search') || '';
+                if (!terms.every(t => haystack.includes(t))) return false;
+            }
+            return true;
+        });
+
+        // Clear existing chapter headings
+        grid.querySelectorAll('.chapter-heading').forEach(h => h.remove());
+        cards.forEach(c => { c.style.display = 'none'; });
+
+        if (sortMode === 'chapter') {
+            const groups = new Map();
+            visible.forEach(card => {
+                const ch = card.getAttribute('data-chapter') || 'Other Favorites';
+                if (!groups.has(ch)) groups.set(ch, []);
+                groups.get(ch).push(card);
+            });
+            Array.from(groups.keys())
+                .sort((a, b) => chapterRank(a) - chapterRank(b))
+                .forEach(ch => {
+                    const items = groups.get(ch).sort((a, b) =>
+                        (a.getAttribute('data-title') || '').localeCompare(
+                            b.getAttribute('data-title') || '', undefined, { sensitivity: 'base' }
+                        )
+                    );
+                    const heading = document.createElement('h2');
+                    heading.className = 'chapter-heading';
+                    heading.textContent = ch + ' ';
+                    const span = document.createElement('span');
+                    span.textContent = '(' + items.length + ')';
+                    heading.appendChild(span);
+                    grid.appendChild(heading);
+                    items.forEach(card => {
+                        card.style.display = '';
+                        grid.appendChild(card);
+                    });
+                });
+        } else {
+            visible
+                .sort((a, b) =>
+                    (a.getAttribute('data-title') || '').localeCompare(
+                        b.getAttribute('data-title') || '', undefined, { sensitivity: 'base' }
+                    )
+                )
+                .forEach(card => {
+                    card.style.display = '';
+                    grid.appendChild(card);
+                });
+        }
+
+        if (statsEl) {
+            statsEl.textContent = visible.length === cards.length
+                ? 'Showing all ' + cards.length + ' recipes'
+                : 'Showing ' + visible.length + ' of ' + cards.length + ' recipes';
+        }
+        if (noMatchesEl) {
+            noMatchesEl.style.display = visible.length === 0 ? 'block' : 'none';
+        }
+    }
+
+    searchInput.addEventListener('input', applyFilters);
+    categoryFilter.addEventListener('change', applyFilters);
+    sortSelect.addEventListener('change', applyFilters);
+    clearBtn.addEventListener('click', () => {
+        searchInput.value = '';
+        categoryFilter.value = '';
+        applyFilters();
+        searchInput.focus();
+    });
+})();
+</script>
 {% endif %}
 {% endblock %}"""
 
@@ -281,7 +506,7 @@ body {
     font-family: Georgia, serif;
     line-height: 1.6;
     color: #333;
-    background: #f9f7f4;
+    background: #f4f7fa;
 }
 
 .container {
@@ -291,7 +516,7 @@ body {
 }
 
 header {
-    background: #8b4513;
+    background: #003366;
     color: white;
     padding: 2rem 0;
     text-align: center;
@@ -316,6 +541,140 @@ main {
 }
 
 /* Recipe Grid */
+.book-intro {
+    background: white;
+    border-left: 4px solid #003366;
+    border-radius: 8px;
+    padding: 1.5rem 2rem;
+    margin-bottom: 2rem;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+}
+
+.book-intro h2 {
+    color: #003366;
+    margin-bottom: 0.75rem;
+}
+
+.book-intro p {
+    margin-bottom: 0.75rem;
+    color: #444;
+}
+
+.book-intro p:last-child {
+    margin-bottom: 0;
+}
+
+.cover-photo-wrap {
+    text-align: center;
+    margin-bottom: 1.25rem;
+}
+
+.cover-photo {
+    max-width: 100%;
+    max-height: 360px;
+    border-radius: 6px;
+    border: 1px solid #c2cfdf;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.12);
+}
+
+.search-section {
+    background: white;
+    padding: 1.15rem 1.4rem;
+    border-radius: 10px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+    margin-bottom: 1.5rem;
+}
+
+.search-controls {
+    display: flex;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+#searchInput {
+    flex: 1;
+    min-width: 240px;
+    padding: 0.65rem 1rem;
+    border: 2px solid #ddd;
+    border-radius: 25px;
+    font-size: 1rem;
+    font-family: inherit;
+    outline: none;
+}
+
+#searchInput:focus,
+#categoryFilter:focus,
+#sortSelect:focus {
+    border-color: #003366;
+}
+
+#categoryFilter,
+#sortSelect {
+    padding: 0.65rem 0.95rem;
+    border: 2px solid #ddd;
+    border-radius: 25px;
+    background: white;
+    font-size: 0.95rem;
+    font-family: inherit;
+    outline: none;
+    cursor: pointer;
+}
+
+.clear-btn {
+    background: #e6edf5;
+    color: #003366;
+    border: 1px solid #b8c9dc;
+    padding: 0.6rem 1rem;
+    border-radius: 25px;
+    font-size: 0.9rem;
+    font-family: inherit;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.clear-btn:hover {
+    background: #d0ddec;
+}
+
+.recipe-stats {
+    margin-top: 0.65rem;
+    font-size: 0.9rem;
+    color: #666;
+    font-style: italic;
+}
+
+.chapter-heading {
+    grid-column: 1 / -1;
+    color: #003366;
+    font-size: 1.35rem;
+    padding: 0.35rem 0;
+    margin-top: 0.75rem;
+    border-bottom: 2px solid #c2cfdf;
+}
+
+.chapter-heading span {
+    font-size: 0.9rem;
+    color: #777;
+    font-weight: normal;
+}
+
+.card-categories {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.6rem;
+}
+
+.category-tag {
+    background: #e6edf5;
+    color: #003366;
+    padding: 0.15rem 0.55rem;
+    border-radius: 12px;
+    font-size: 0.75rem;
+    font-weight: bold;
+}
+
 .recipe-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
@@ -367,7 +726,7 @@ main {
 }
 
 .recipe-content h3 {
-    color: #8b4513;
+    color: #003366;
     margin-bottom: 0.5rem;
 }
 
@@ -395,11 +754,11 @@ main {
     text-align: center;
     margin-bottom: 2rem;
     padding-bottom: 1rem;
-    border-bottom: 2px solid #8b4513;
+    border-bottom: 2px solid #003366;
 }
 
 .recipe-header h1 {
-    color: #8b4513;
+    color: #003366;
     margin-bottom: 1rem;
 }
 
@@ -423,13 +782,13 @@ main {
 }
 
 .ingredients, .directions {
-    background: #f9f7f4;
+    background: #f4f7fa;
     padding: 1.5rem;
     border-radius: 8px;
 }
 
 .ingredients h2, .directions h2 {
-    color: #8b4513;
+    color: #003366;
     margin-bottom: 1rem;
 }
 
@@ -461,11 +820,11 @@ main {
     padding: 1.5rem;
     border-radius: 8px;
     margin-bottom: 2rem;
-    border-left: 4px solid #8b4513;
+    border-left: 4px solid #003366;
 }
 
 .recipe-notes h2 {
-    color: #8b4513;
+    color: #003366;
     margin-bottom: 1rem;
 }
 
@@ -483,7 +842,7 @@ main {
 
 .btn {
     display: inline-block;
-    background: #8b4513;
+    background: #003366;
     color: white;
     text-decoration: none;
     padding: 0.75rem 1.5rem;
@@ -492,7 +851,7 @@ main {
 }
 
 .btn:hover {
-    background: #a0522d;
+    background: #1a4d80;
 }
 
 /* No recipes message */
@@ -517,7 +876,105 @@ footer p {
 
 /* Responsive Design */
 @media (max-width: 768px) {
-    .recipe-grid {
+    .search-section {
+    background: white;
+    padding: 1.15rem 1.4rem;
+    border-radius: 10px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+    margin-bottom: 1.5rem;
+}
+
+.search-controls {
+    display: flex;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+#searchInput {
+    flex: 1;
+    min-width: 240px;
+    padding: 0.65rem 1rem;
+    border: 2px solid #ddd;
+    border-radius: 25px;
+    font-size: 1rem;
+    font-family: inherit;
+    outline: none;
+}
+
+#searchInput:focus,
+#categoryFilter:focus,
+#sortSelect:focus {
+    border-color: #003366;
+}
+
+#categoryFilter,
+#sortSelect {
+    padding: 0.65rem 0.95rem;
+    border: 2px solid #ddd;
+    border-radius: 25px;
+    background: white;
+    font-size: 0.95rem;
+    font-family: inherit;
+    outline: none;
+    cursor: pointer;
+}
+
+.clear-btn {
+    background: #e6edf5;
+    color: #003366;
+    border: 1px solid #b8c9dc;
+    padding: 0.6rem 1rem;
+    border-radius: 25px;
+    font-size: 0.9rem;
+    font-family: inherit;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.clear-btn:hover {
+    background: #d0ddec;
+}
+
+.recipe-stats {
+    margin-top: 0.65rem;
+    font-size: 0.9rem;
+    color: #666;
+    font-style: italic;
+}
+
+.chapter-heading {
+    grid-column: 1 / -1;
+    color: #003366;
+    font-size: 1.35rem;
+    padding: 0.35rem 0;
+    margin-top: 0.75rem;
+    border-bottom: 2px solid #c2cfdf;
+}
+
+.chapter-heading span {
+    font-size: 0.9rem;
+    color: #777;
+    font-weight: normal;
+}
+
+.card-categories {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.6rem;
+}
+
+.category-tag {
+    background: #e6edf5;
+    color: #003366;
+    padding: 0.15rem 0.55rem;
+    border-radius: 12px;
+    font-size: 0.75rem;
+    font-weight: bold;
+}
+
+.recipe-grid {
         grid-template-columns: 1fr;
     }
 
@@ -559,7 +1016,7 @@ footer p {
 
     .recipe-detail {
         box-shadow: none;
-        border: 1px solid #d2b99b;
+        border: 1px solid #c2cfdf;
         border-radius: 6px;
         padding: 0.75rem 1rem;
         break-inside: avoid;
@@ -569,7 +1026,7 @@ footer p {
     .recipe-header {
         margin-bottom: 0.6rem;
         padding-bottom: 0.4rem;
-        border-bottom: 1.5px solid #8b4513;
+        border-bottom: 1.5px solid #003366;
     }
 
     .recipe-header h1 {
@@ -586,7 +1043,7 @@ footer p {
         max-width: 170px;
         max-height: 140px;
         box-shadow: none;
-        border: 1px solid #d2b99b;
+        border: 1px solid #c2cfdf;
     }
 
     .recipe-details {
@@ -598,7 +1055,7 @@ footer p {
 
     .ingredients, .directions {
         padding: 0.5rem 0.65rem;
-        background: #faf7f2 !important;
+        background: #f1f5fa !important;
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
     }
@@ -610,13 +1067,23 @@ footer p {
 """
     return css_content
 
-def generate_website(output_dir):
+def generate_website(
+    output_dir,
+    xml_dir='data/xml',
+    photos_dir=None,
+    title=None,
+    subtitle=None,
+    author=None,
+    cover_image=None,
+):
     """Generate the complete static website"""
+    import tempfile
+
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print("Loading recipes...")
-    recipes = load_all_recipes()
+    recipes = load_all_recipes(xml_dir=xml_dir, photos_dir=photos_dir)
 
     if not recipes:
         print("No recipes found!")
@@ -624,15 +1091,37 @@ def generate_website(output_dir):
 
     print(f"Found {len(recipes)} recipes")
 
-    # Get configuration
+    # Get configuration (with optional CLI overrides for external collections)
     config = get_config()
+    using_overrides = any((title, subtitle, author))
+    if title:
+        config['collection_title'] = title
+        config['website_title'] = title
+        config['website_header'] = title
+    if subtitle:
+        config['collection_subtitle'] = subtitle
+    if author:
+        config['author_name'] = author
+        config['copyright_holder'] = author
 
-    # Create templates
+    # Create templates (avoid overwriting local templates/website/ when building external collections)
     print("Creating templates...")
-    create_templates(config)
+    tmp_ctx = None
+    if using_overrides:
+        tmp_ctx = tempfile.TemporaryDirectory()
+        template_dir = Path(tmp_ctx.name)
+        create_templates(config)
+        for name in ('base.html', 'index.html', 'recipe.html'):
+            src = Path('templates/website') / name
+            if src.exists():
+                shutil.copy2(src, template_dir / name)
+        # Re-read default .env templates cleanly after rendering isn't destructive because .gitignore ignores them
+    else:
+        template_dir = Path('templates/website')
+        create_templates(config)
 
     # Set up Jinja2 environment
-    env = Environment(loader=FileSystemLoader('templates/website'))
+    env = Environment(loader=FileSystemLoader(str(template_dir)))
 
     # Create static assets
     print("Creating static assets...")
@@ -644,13 +1133,28 @@ def generate_website(output_dir):
 
     # Copy photos
     print("Copying photos...")
-    copy_static_assets(output_dir)
+    copy_static_assets(output_dir, photos_dir_override=photos_dir)
 
     # Generate index page
     print("Generating index page...")
+    cover_rel = None
+    if cover_image:
+        cover_src = Path(cover_image)
+        if cover_src.is_file():
+            cover_name = f"cover{cover_src.suffix.lower()}"
+            shutil.copy2(cover_src, output_dir / 'photos' / cover_name)
+            cover_rel = f"photos/{cover_name}"
+            print(f"Using cover image: {cover_src.name}")
+        else:
+            print(f"Warning: --cover-image not found: {cover_src}")
+    custom_intro = load_book_introduction(xml_dir=xml_dir)
+    if custom_intro:
+        print(f"Using original introduction ({len(custom_intro)} paragraph(s))")
     index_template = env.get_template('index.html')
     index_html = index_template.render(
         recipes=recipes,
+        introduction=custom_intro,
+        cover_image=cover_rel,
         current_year=datetime.now().year,
         generation_date=datetime.now().strftime('%B %d, %Y')
     )
@@ -689,10 +1193,24 @@ def main():
 
     parser = argparse.ArgumentParser(description='Generate static website from recipes')
     parser.add_argument('--output', default='exports/website', help='Output directory for website')
+    parser.add_argument('--xml-dir', default='data/xml', help='Input directory containing RecipeML XML files (searched recursively)')
+    parser.add_argument('--photos-dir', help='Optional custom photos directory (e.g. ../OtherCollection/Recipes/Images)')
+    parser.add_argument('--title', help='Override collection title from .env')
+    parser.add_argument('--subtitle', help='Override collection subtitle from .env')
+    parser.add_argument('--author', help='Override author name from .env')
+    parser.add_argument('--cover-image', help='Optional cover photo displayed on the index page')
 
     args = parser.parse_args()
 
-    success = generate_website(args.output)
+    success = generate_website(
+        args.output,
+        xml_dir=args.xml_dir,
+        photos_dir=args.photos_dir,
+        title=args.title,
+        subtitle=args.subtitle,
+        author=args.author,
+        cover_image=args.cover_image,
+    )
     if not success:
         exit(1)
 

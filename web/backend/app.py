@@ -346,6 +346,68 @@ def download_book():
     except Exception as e:
         return jsonify({'error': f'Download failed: {str(e)}'}), 500
 
+
+@app.route('/api/export/epub', methods=['POST'])
+def export_epub():
+    """Trigger EPUB e-book export (skips fragments/stubs for a clean reader experience)"""
+    try:
+        import subprocess
+        import sys
+
+        project_root = Path(__file__).parent.parent.parent
+        epub_dir = project_root / 'exports' / 'epub'
+        epub_path = epub_dir / 'cookbook.epub'
+
+        result = subprocess.run([
+            sys.executable, 'pipeline/export_epub.py',
+            '--output', 'exports/epub',
+            '--skip-fragments',
+        ], capture_output=True, text=True, cwd=project_root)
+
+        if result.returncode == 0 and epub_path.exists():
+            return jsonify({
+                'success': True,
+                'message': 'Cookbook EPUB generated successfully!',
+                'output_dir': 'exports/epub',
+                'format': 'epub',
+                'filename': 'GrannysRecipes-Cookbook.epub',
+                'size_bytes': epub_path.stat().st_size,
+                'download_url': '/export/epub/download',
+                'details': result.stdout,
+            })
+        return jsonify({
+            'success': False,
+            'error': 'EPUB export failed',
+            'details': result.stderr or result.stdout,
+        }), 500
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': f'EPUB export failed: {str(e)}',
+        }), 500
+
+
+@app.route('/api/export/epub/download', methods=['GET'])
+def download_epub():
+    """Download the exported cookbook EPUB"""
+    try:
+        project_root = Path(__file__).parent.parent.parent
+        epub_dir = project_root / 'exports' / 'epub'
+        target = epub_dir / 'cookbook.epub'
+
+        if not target.exists():
+            return jsonify({'error': 'cookbook.epub not found. Run Export EPUB first.'}), 404
+
+        return send_from_directory(
+            epub_dir,
+            target.name,
+            as_attachment=True,
+            download_name='GrannysRecipes-Cookbook.epub',
+            mimetype='application/epub+zip',
+        )
+    except Exception as e:
+        return jsonify({'error': f'Download failed: {str(e)}'}), 500
+
 if __name__ == '__main__':
     # Ensure directories exist
     XML_DIR.mkdir(parents=True, exist_ok=True)
